@@ -156,18 +156,23 @@ export function preflight(template: TemplateId, settings: TemplateSettings, ex: 
   };
 }
 
-/** Power Quest: every ball reached the arena on its own, collected 4–9 skills, and the reveal stays readable. */
+/** Power Quest: every ball reached the arena on its own, collected 3–11 skills, and the reveal stays readable. */
 function powerQuestChecks(sim: unknown): string[] {
   const inner = ((sim as { inner?: unknown }).inner ?? sim) as {
     forcedArrivals?: number;
     revealScale?: number;
     heroes?: Array<{ comp: { name: string }; inv: unknown[] }>;
     ceremonyStart?: number;
+    bookSpots?: unknown[];
+    bookLog?: unknown[];
   };
   const out: string[] = [];
   if ((inner.forcedArrivals ?? 0) > 0) out.push(`${inner.forcedArrivals} competitor(s) never reached the arena on their own`);
   if ((inner.ceremonyStart ?? -1) < 0) out.push('The final calculation never started');
-  for (const h of inner.heroes ?? []) if (h.inv.length < 4 || h.inv.length > 9) out.push(`${h.comp.name} collected ${h.inv.length} skills (4–9 expected)`);
+  // books are part of the show: a course whose books nobody reads is a weak episode
+  if ((inner.bookSpots?.length ?? 0) > 0 && (inner.bookLog?.length ?? 0) === 0) out.push('No ball read a magic book');
+  // books can move skills (Theft) or add one (Twins)
+  for (const h of inner.heroes ?? []) if (h.inv.length < 3 || h.inv.length > 11) out.push(`${h.comp.name} collected ${h.inv.length} skills (3–11 expected)`);
   // the routes must differ: identical collections for everyone make the ranking a formality
   const lists = (inner.heroes ?? []).map((h) => (h.inv as Array<{ id: string }>).map((q) => q.id).join(','));
   if (lists.length >= 2 && new Set(lists).size === 1) out.push('Every competitor collected exactly the same skills');

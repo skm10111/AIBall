@@ -1,5 +1,5 @@
 /**
- * Power Quest Arena: the 50-skill registry, rarities, compatibility (combo) and conflict rules, and the
+ * Power Quest Arena: the 110-skill registry, rarities, compatibility (combo) and conflict rules, and the
  * authoritative power calculation. Everything here is pure and deterministic: the simulation, the final
  * calculation ceremony, the MVP analyser, the preflight and the tests all use these functions.
  */
@@ -16,7 +16,7 @@ export const RARITY_COLOR: Record<Rarity, string> = {
 };
 export const RARITY_LABEL: Record<Rarity, string> = { common: 'Common', rare: 'Rare', epic: 'Epic', legendary: 'Legendary', mythical: 'Mythical' };
 
-export type Element = 'flame' | 'frost' | 'storm' | 'nature' | 'shadow' | 'light' | 'arcane' | 'iron' | 'wind' | 'tide';
+export type Element = 'flame' | 'frost' | 'storm' | 'nature' | 'shadow' | 'light' | 'arcane' | 'iron' | 'wind' | 'tide' | 'dark';
 export const ELEMENT_COLOR: Record<Element, string> = {
   flame: '#ff6a3d',
   frost: '#7fdcff',
@@ -28,6 +28,7 @@ export const ELEMENT_COLOR: Record<Element, string> = {
   iron: '#a9b8c6',
   wind: '#9ff5d8',
   tide: '#3d9bff',
+  dark: '#d1335b',
 };
 
 /** add: +v · sub: −v · mul: ×v · pct: +v % (negative v = a reduction) */
@@ -52,7 +53,7 @@ const sub = (v: number): Op => ({ kind: 'sub', v });
 const mul = (v: number): Op => ({ kind: 'mul', v });
 const pct = (v: number): Op => ({ kind: 'pct', v });
 
-/** The complete library: 15 common, 12 rare, 10 epic, 9 legendary, 4 mythical. */
+/** The complete library (110, 11 elements): 33 common, 26 rare, 22 epic, 20 legendary, 9 mythical. */
 export const SKILLS: readonly Skill[] = [
   // ---- common: fixed addition and subtraction (beginner zone) ----
   { id: 'ember-spark', name: 'Ember Spark', element: 'flame', rarity: 'common', op: add(20) },
@@ -109,9 +110,83 @@ export const SKILLS: readonly Skill[] = [
   { id: 'chronos-hourglass', name: 'Chronos Hourglass', element: 'arcane', rarity: 'mythical', op: mul(2.5), combo: { with: 'spell-echo', op: mul(4) }, conflict: { with: 'drowned-curse', op: mul(0.5) } },
   { id: 'abyssal-kraken', name: 'Abyssal Kraken', element: 'tide', rarity: 'mythical', op: mul(3), combo: { with: 'leviathan', op: mul(6) }, conflict: { with: 'holy-light', op: mul(0.6) } },
   { id: 'starforged-halo', name: 'Starforged Halo', element: 'light', rarity: 'mythical', op: mul(3), combo: { with: 'radiance', op: mul(4.5) }, conflict: { with: 'void-emperor', op: mul(0.5) } },
+
+  // ======== expansion: 50 more skills (15 common, 12 rare, 10 epic, 9 legendary, 4 mythical) ========
+  // ---- common ----
+  { id: 'cinder', name: 'Cinder', element: 'flame', rarity: 'common', op: add(16) },
+  { id: 'ash-cloud', name: 'Ash Cloud', element: 'flame', rarity: 'common', op: sub(12) },
+  { id: 'snowflake', name: 'Snowflake', element: 'frost', rarity: 'common', op: add(14) },
+  { id: 'hailstone', name: 'Hailstone', element: 'frost', rarity: 'common', op: add(20) },
+  { id: 'jolt', name: 'Jolt', element: 'storm', rarity: 'common', op: add(16) },
+  { id: 'short-circuit', name: 'Short Circuit', element: 'storm', rarity: 'common', op: sub(14) },
+  { id: 'pollen-puff', name: 'Pollen Puff', element: 'nature', rarity: 'common', op: add(14) },
+  { id: 'dusk-whisper', name: 'Dusk Whisper', element: 'shadow', rarity: 'common', op: add(18) },
+  { id: 'moonbeam', name: 'Moonbeam', element: 'light', rarity: 'common', op: add(18) },
+  { id: 'rune-scrap', name: 'Rune Scrap', element: 'arcane', rarity: 'common', op: add(14) },
+  { id: 'hex-mark', name: 'Hex Mark', element: 'arcane', rarity: 'common', op: sub(14) },
+  { id: 'copper-coil', name: 'Copper Coil', element: 'iron', rarity: 'common', op: add(20) },
+  { id: 'dust-devil', name: 'Dust Devil', element: 'wind', rarity: 'common', op: add(13) },
+  { id: 'headwind', name: 'Headwind', element: 'wind', rarity: 'common', op: sub(12) },
+  { id: 'sea-spray', name: 'Sea Spray', element: 'tide', rarity: 'common', op: add(16) },
+  // ---- rare ----
+  { id: 'magma-burst', name: 'Magma Burst', element: 'flame', rarity: 'rare', op: pct(18) },
+  { id: 'frost-nova', name: 'Frost Nova', element: 'frost', rarity: 'rare', op: add(36) },
+  { id: 'brittle-frost', name: 'Brittle Frost', element: 'frost', rarity: 'rare', op: pct(-12) },
+  { id: 'chain-lightning', name: 'Chain Lightning', element: 'storm', rarity: 'rare', op: pct(22) },
+  { id: 'bloom', name: 'Bloom', element: 'nature', rarity: 'rare', op: pct(16) },
+  { id: 'wither', name: 'Wither', element: 'nature', rarity: 'rare', op: pct(-12) },
+  { id: 'eclipse-shard', name: 'Eclipse Shard', element: 'shadow', rarity: 'rare', op: add(42) },
+  { id: 'prism-ray', name: 'Prism Ray', element: 'light', rarity: 'rare', op: pct(20) },
+  { id: 'mana-surge', name: 'Mana Surge', element: 'arcane', rarity: 'rare', op: add(34) },
+  { id: 'forge-hammer', name: 'Forge Hammer', element: 'iron', rarity: 'rare', op: pct(18) },
+  { id: 'tailwind', name: 'Tailwind', element: 'wind', rarity: 'rare', op: add(32) },
+  { id: 'coral-guard', name: 'Coral Guard', element: 'tide', rarity: 'rare', op: pct(16) },
+  // ---- epic ----
+  { id: 'inferno-core', name: 'Inferno Core', element: 'flame', rarity: 'epic', op: mul(1.45) },
+  { id: 'permafrost', name: 'Permafrost', element: 'frost', rarity: 'epic', op: mul(1.35) },
+  { id: 'tempest-eye', name: 'Tempest Eye', element: 'storm', rarity: 'epic', op: mul(1.4) },
+  { id: 'wild-growth', name: 'Wild Growth', element: 'nature', rarity: 'epic', op: mul(1.45) },
+  { id: 'hollow-curse', name: 'Hollow Curse', element: 'shadow', rarity: 'epic', op: mul(0.75) },
+  { id: 'dawnbreaker', name: 'Dawnbreaker', element: 'light', rarity: 'epic', op: mul(1.5) },
+  { id: 'arcane-nexus', name: 'Arcane Nexus', element: 'arcane', rarity: 'epic', op: mul(1.4) },
+  { id: 'steel-bastion', name: 'Steel Bastion', element: 'iron', rarity: 'epic', op: mul(1.45) },
+  { id: 'jet-stream', name: 'Jet Stream', element: 'wind', rarity: 'epic', op: mul(1.35) },
+  { id: 'tsunami', name: 'Tsunami', element: 'tide', rarity: 'epic', op: mul(1.5) },
+  // ---- legendary ----
+  { id: 'volcano-lord', name: 'Volcano Lord', element: 'flame', rarity: 'legendary', op: mul(2), combo: { with: 'inferno-core', op: mul(3.5) }, conflict: { with: 'permafrost', op: mul(0.75) } },
+  { id: 'frost-empress', name: 'Frost Empress', element: 'frost', rarity: 'legendary', op: mul(2), combo: { with: 'snowflake', op: mul(3) }, conflict: { with: 'magma-burst', op: mul(0.75) } },
+  { id: 'storm-titan', name: 'Storm Titan', element: 'storm', rarity: 'legendary', op: mul(2), combo: { with: 'chain-lightning', op: mul(3.5) }, conflict: { with: 'coral-guard', op: mul(0.8) } },
+  { id: 'gaia-heart', name: 'Gaia Heart', element: 'nature', rarity: 'legendary', op: mul(2), combo: { with: 'wild-growth', op: mul(3.5) }, conflict: { with: 'wither', op: mul(0.6) } },
+  { id: 'umbral-reaper', name: 'Umbral Reaper', element: 'shadow', rarity: 'legendary', op: mul(2.2), combo: { with: 'dusk-whisper', op: mul(3.2) }, conflict: { with: 'prism-ray', op: mul(0.7) } },
+  { id: 'celestial-lance', name: 'Celestial Lance', element: 'light', rarity: 'legendary', op: mul(2), combo: { with: 'moonbeam', op: mul(3) }, conflict: { with: 'hollow-curse', op: mul(0.6) } },
+  { id: 'grand-grimoire', name: 'Grand Grimoire', element: 'arcane', rarity: 'legendary', op: mul(2), combo: { with: 'mana-surge', op: mul(3.2) }, conflict: { with: 'hex-mark', op: mul(0.75) } },
+  { id: 'adamant-golem', name: 'Adamant Golem', element: 'iron', rarity: 'legendary', op: mul(1.8), combo: { with: 'copper-coil', op: mul(3) }, conflict: { with: 'short-circuit', op: mul(0.7) } },
+  { id: 'hurricane-king', name: 'Hurricane King', element: 'wind', rarity: 'legendary', op: mul(2), combo: { with: 'tailwind', op: mul(3.2) }, conflict: { with: 'headwind', op: mul(0.7) } },
+  // ---- mythical ----
+  { id: 'sunfire-seraph', name: 'Sunfire Seraph', element: 'flame', rarity: 'mythical', op: mul(3), combo: { with: 'volcano-lord', op: mul(5) }, conflict: { with: 'frost-empress', op: mul(0.5) } },
+  { id: 'primal-behemoth', name: 'Primal Behemoth', element: 'nature', rarity: 'mythical', op: mul(2.8), combo: { with: 'gaia-heart', op: mul(5) }, conflict: { with: 'umbral-reaper', op: mul(0.5) } },
+  { id: 'void-singularity', name: 'Void Singularity', element: 'shadow', rarity: 'mythical', op: mul(3), combo: { with: 'eclipse-shard', op: mul(4.5) }, conflict: { with: 'celestial-lance', op: mul(0.5) } },
+  { id: 'aurora-wyrm', name: 'Aurora Wyrm', element: 'frost', rarity: 'mythical', op: mul(3), combo: { with: 'permafrost', op: mul(4.5) }, conflict: { with: 'inferno-core', op: mul(0.5) } },
+
+  // ======== the Dark element: 10 skills (3 common, 2 rare, 2 epic, 2 legendary, 1 mythical) ========
+  { id: 'dark-pulse', name: 'Dark Pulse', element: 'dark', rarity: 'common', op: add(17) },
+  { id: 'dread-spark', name: 'Dread Spark', element: 'dark', rarity: 'common', op: add(19) },
+  { id: 'grim-omen', name: 'Grim Omen', element: 'dark', rarity: 'common', op: sub(13) },
+  { id: 'abyss-gaze', name: 'Abyss Gaze', element: 'dark', rarity: 'rare', op: pct(21) },
+  { id: 'soul-rot', name: 'Soul Rot', element: 'dark', rarity: 'rare', op: pct(-13) },
+  { id: 'dark-pact', name: 'Dark Pact', element: 'dark', rarity: 'epic', op: mul(1.55) },
+  { id: 'dread-aura', name: 'Dread Aura', element: 'dark', rarity: 'epic', op: mul(1.4) },
+  { id: 'dark-overlord', name: 'Dark Overlord', element: 'dark', rarity: 'legendary', op: mul(2.1), combo: { with: 'dark-pact', op: mul(3.6) }, conflict: { with: 'radiance', op: mul(0.7) } },
+  { id: 'night-tyrant', name: 'Night Tyrant', element: 'dark', rarity: 'legendary', op: mul(2), combo: { with: 'dark-pulse', op: mul(3.2) }, conflict: { with: 'glimmer', op: mul(0.75) } },
+  { id: 'eternal-darkness', name: 'Eternal Darkness', element: 'dark', rarity: 'mythical', op: mul(3), combo: { with: 'dark-overlord', op: mul(5.5) }, conflict: { with: 'starforged-halo', op: mul(0.5) } },
 ];
 
-export const SKILL_BY_ID: ReadonlyMap<string, Skill> = new Map(SKILLS.map((s) => [s.id, s]));
+/** Not a collectable skill: the flat bonus the first ball into the arena gets, applied last in its calculation. */
+export const FIRST_FINISH_ID = 'first-finish';
+export const FIRST_FINISH_BONUS = 100;
+export const FIRST_FINISH: Skill = { id: FIRST_FINISH_ID, name: 'First Finish', element: 'light', rarity: 'legendary', op: add(FIRST_FINISH_BONUS) };
+
+export const SKILL_BY_ID: ReadonlyMap<string, Skill> = new Map([...SKILLS, FIRST_FINISH].map((s) => [s.id, s]));
 
 export function skill(id: string): Skill {
   const s = SKILL_BY_ID.get(id);
@@ -213,6 +288,8 @@ export function mvpSkill(ids: readonly string[], start: number): MvpResult | nul
   const actual = calculate(ids, start);
   let best: MvpResult | null = null;
   ids.forEach((id, i) => {
+    // the first-finish bonus is a race reward, not a skill: it is never the MVP
+    if (id === FIRST_FINISH_ID) return;
     const without = calculate([...ids.slice(0, i), ...ids.slice(i + 1)], start).final;
     const contribution = actual.final - without;
     if (contribution <= 0) return;

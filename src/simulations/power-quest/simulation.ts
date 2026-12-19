@@ -1,7 +1,7 @@
 import { RigidSimulation, type Competitor } from '../../engine/core/rigidSimulation';
 import { COUNTDOWN_SECONDS } from '../../engine/core/countdownIntro';
 import type { Body } from '../../engine/rigid/body';
-import type { Manifold } from '../../engine/rigid/collide';
+import { collide, newManifold, type Manifold } from '../../engine/rigid/collide';
 import { box, circle } from '../../engine/rigid/shapes';
 import { bumper, drawZone, kick, peg, spinner, wall, zone } from '../../engine/environments/obstacles';
 import { PHYSICS_HZ } from '../../engine/physics/world';
@@ -9,8 +9,11 @@ import type { PowerQuestParams } from '../../types/settings';
 import type { HudData, RenderAssets, SimConfig } from '../../types/simulation';
 import { Rng } from '../../utils/random';
 import { drawSkillIcon, withAlpha } from './icons';
+import { BOOKS, drawBookIcon, type Book } from './books';
 import {
   calculate,
+  FIRST_FINISH_BONUS,
+  FIRST_FINISH_ID,
   isImportant,
   mvpSkill,
   opText,
@@ -43,7 +46,49 @@ const HERO_COLORS = [
 const RACER_CAT = 2;
 const GO_TIME = 0.4;
 /** estimated seconds per course piece (the pacing assist corrects the rest) */
-const EST = { ramp: 3.3, fork: 2.8, pegs: 1.6, bumpers: 2.0 } as const;
+const EST = { ramp: 3.3, fork: 2.8, pegs: 1.6, bumpers: 2.0, zigzag: 0.9, windmill: 2.2, funnel: 2.0 } as const;
+
+type Piece = 'pegs' | 'bumpers' | 'zigzag' | 'windmill' | 'funnel';
+/**
+ * Course flavours: every seed draws one, so no two courses look alike. Each sets the ramp slopes, how often a
+ * spice piece interrupts the ramps and how likely each piece is.
+ */
+const FLAVOURS: Array<{ name: string; angle: [number, number]; every: [number, number]; w: Record<Piece, number> }> = [
+  { name: 'classic', angle: [7, 9], every: [2, 2], w: { pegs: 1, bumpers: 1, zigzag: 0.35, windmill: 0.3, funnel: 0.3 } },
+  { name: 'machine', angle: [8, 11], every: [1, 2], w: { pegs: 0.4, bumpers: 0.6, zigzag: 0.5, windmill: 1.2, funnel: 1 } },
+  { name: 'zigzag', angle: [6, 9], every: [1, 3], w: { pegs: 0.6, bumpers: 0.5, zigzag: 1.4, windmill: 0.4, funnel: 0.6 } },
+  { name: 'pinball', angle: [7, 10], every: [1, 2], w: { pegs: 1, bumpers: 1.4, zigzag: 0.3, windmill: 0.6, funnel: 0.4 } },
+  { name: 'gauntlet', angle: [6, 11], every: [1, 3], w: { pegs: 0.8, bumpers: 0.8, zigzag: 0.8, windmill: 0.8, funnel: 0.8 } },
+];
+/** collision categories: track geometry that Free Fall switches off, sensors and walls that always stay */
+const WORLD_CAT = 1;
+const SENSOR_CAT = 8;
+const KEEP_CAT = 16;
+/** Free Fall: seconds the track is switched off */
+const FREE_FALL_SECONDS = 3;
+const FALL_MAX_VY = 950;
+
+/** world themes a theme orb switches to (background gradient and track colour) */
+const THEMES = [
+  { name: 'LAVA', top: '#2a0800', bottom: '#6b1a00', wall: '#ff7a2f' },
+  { name: 'OCEAN', top: '#001a33', bottom: '#004a7a', wall: '#4fd1ff' },
+  { name: 'FOREST', top: '#06200c', bottom: '#1f5226', wall: '#8be36b' },
+  { name: 'CANDY', top: '#3a0c3f', bottom: '#7a2266', wall: '#ff9be0' },
+  { name: 'ICE', top: '#0d2033', bottom: '#2e6a8e', wall: '#e0f7ff' },
+  { name: 'DESERT', top: '#3a2408', bottom: '#8a5a1a', wall: '#ffd27a' },
+  { name: 'GALAXY', top: '#05010f', bottom: '#2a0f52', wall: '#b388ff' },
+] as const;
+
+/** a Free Fall or theme orb lying on a ramp in the middle of a stretch between two forks (single use) */
+interface Special {
+  kind: 'freefall' | 'theme';
+  x: number;
+  y: number;
+  orb: Body;
+  /** time it was triggered, −1 while unused */
+  used: number;
+  by: number;
+}
 
 /** ceremony timing (s): header, simple skill, important skill, final reveal, leaderboard insert */
 const T_HEAD = 1.3;
@@ -75,9 +120,54 @@ interface Bonus {
   x: number;
   y: number;
 }
+/** a book lying at the exit of one lane of a fork; every ball that takes the lane reads it */
+interface BookSpot {
+  book: Book;
+  fork: number;
+  lane: number;
+  x: number;
+  y: number;
+  orb: Body;
+}
+/** Book of Twins: a temporary copy of a ball that collects one skill for its owner at one fork */
+interface Clone {
+  owner: number;
+  body: Body;
+  fork: number;
+  t0: number;
+  removeAt: number;
+}
+/** scripted flight (Wings, guided lane entries): the body ignores collisions and glides to the target */
+interface Flight {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  t0: number;
+  dur: number;
+  arc: number;
+  mask: number;
+}
+/** short-lived visual effects of books */
+interface BookFx {
+  kind: 'read' | 'steal' | 'blocked';
+  hero: number;
+  book: Book;
+  t: number;
+  /** steal: the victim and the skill that moved */
+  from?: number;
+  skill?: Skill;
+}
 interface Hero {
   comp: Competitor;
   body: Body;
+  /** books read (book spot indices) */
+  books: Set<number>;
+  hasteUntil: number;
+  slowUntil: number;
+  doomUntil: number;
+  /** Valhalla: blocks the next hostile book */
+  shield: boolean;
   /** collected skills in order */
   inv: Array<{ id: string; t: number }>;
   held: Set<string>;
@@ -126,7 +216,7 @@ interface Cue {
 
 /**
  * Power Quest Arena: three (2–4) balls race down a procedural branching course. Every fork offers 2–3
- * lanes, each with a skill orb (50-skill library, five rarities); the physics decides which lane a ball
+ * lanes, each with a skill orb (100-skill library, five rarities); the physics decides which lane a ball
  * takes. Skills are collected in order, combos and conflicts depend on what is already held, and the
  * accumulated power stays hidden (Mystery Power) until the final calculation ceremony, where each
  * competitor's skills are applied one by one, the leaderboard updates after each competitor, and the
@@ -168,6 +258,8 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   /** last headline this template wrote (previews wait for it to clear) */
   private lastSay = -10;
   private arrivedCount = 0;
+  /** hero that reached the arena first (gets the first-finish bonus), −1 until then */
+  firstFinish = -1;
   /** stragglers were moved into the arena by the safety fallback (preflight rejects such concepts) */
   forcedArrivals = 0;
   ceremonyStart = -1;
@@ -183,10 +275,47 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   /** fixed-segment scale used by the ceremony */
   fixedScale = 1;
   private skillRng: Rng;
+  specials: Special[] = [];
+  /** Free Fall: end time (−1 when none happened); bodies currently passing through the track */
+  freeFallAt = -1;
+  freeFallUntil = -1;
+  private ghosts = new Set<Body>();
+  private scratchM = newManifold();
+  /** theme: −1 = the settings' look; history for the cross-fade */
+  themeIdx = -1;
+  private themePrev = -1;
+  private themeAt = -10;
+  /** course flavour drawn for this seed (see FLAVOURS) */
+  flavour = '';
+  /** every ramp: geometry, its boost pad and the stretch (fork index it leads to; F = final stretch) */
+  private rampMeta: Array<{ xa: number; xb: number; y: number; drop: number; pad: Body | null; stretch?: number }> = [];
+  /** books: placement and runtime choices (own stream: the course layout is unchanged) */
+  private bookRng: Rng;
+  bookSpots: BookSpot[] = [];
+  /** fork index → book placed at it (planned before the forks are built) */
+  private bookPlan = new Map<number, { book: Book; lane: number }>();
+  clones: Clone[] = [];
+  private flights = new Map<Body, Flight>();
+  /** guided lane entry: body → fork and lane it is steered into */
+  private guides = new Map<Body, { fork: number; lane: number }>();
+  private bookFx: BookFx[] = [];
+  /** dialogs: speech bubbles over the balls (rare: a budget of 1–5 per video) */
+  dialogs: Array<{ hero: number; text: string; t: number }> = [];
+  private dialogRng: Rng;
+  private dialogBudget = 0;
+  private lastDialog = -100;
+  private dialogKinds = new Set<string>();
+  private dialogSince = new Map<string, number>();
+  private dialogRetry = new Map<string, number>();
+  /** books read, in order (for tests and the preflight) */
+  bookLog: Array<{ hero: number; book: string; t: number; target?: number; outcome: string }> = [];
 
   constructor(config: SimConfig<'power-quest'>) {
     super(config);
     this.skillRng = new Rng(((config.params.seed >>> 0) ^ 0x2c1b3c6d) >>> 0);
+    this.bookRng = new Rng(((config.params.seed >>> 0) ^ 0x6b43a9b5) >>> 0);
+    this.dialogRng = new Rng(((config.params.seed >>> 0) ^ 0x1f83d9ab) >>> 0);
+    this.dialogBudget = [1, 2, 3, 3, 4, 4, 5][this.dialogRng.int(0, 7)];
     this.init();
   }
 
@@ -215,9 +344,12 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     const lead = Math.round(this.cinema.introSeconds * PHYSICS_HZ) / PHYSICS_HZ;
     const total = this.duration + COUNTDOWN_SECONDS;
     this.endSim = Math.max(30, total - lead - 0.05);
-    this.celebSeconds = Math.max(5, Math.min(8, Math.round(total * 0.04)));
+    // the champion is announced (result) the moment the ceremony ends, and the video ends one celebration later:
+    // no dead time between the winner reveal and the result banner / engagement line
+    this.celebSeconds = Math.max(1.5, this.cinema.celebrationSeconds);
     const target = Math.max(5, Math.min(8, Math.round(p.skillTarget)));
-    const budget = n * (T_HEAD + T_FINAL + T_INSERT) + n * (target + 0.4) * 1.15;
+    // + one important reveal for the first-finish bonus, + room for skills gained from books (Twins, Theft)
+    const budget = n * (T_HEAD + T_FINAL + T_INSERT) + n * (target + 0.4) * 1.15 + T_IMPORTANT + T_SIMPLE * 2;
     this.gameplayEnd = Math.max(20, this.endSim - this.celebSeconds - budget);
 
     this.world.gravityY = Math.max(400, p.gravity);
@@ -232,7 +364,10 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     for (const sw of [wall(this, this.x0 - 8, -400, this.x0 - 8, this.floorY + 8, 16), wall(this, this.x1 + 8, -400, this.x1 + 8, this.floorY + 8, 16)]) {
       sw.restitution = 0.02;
       sw.friction = 0.6;
+      // the side walls stay during a Free Fall
+      sw.category = KEEP_CAT;
     }
+    this.placeSpecials(target);
 
     // competitors: Red, Blue, Green (Yellow) in fixed start slots drawn per seed
     const comps = this.makeCompetitors(n);
@@ -262,7 +397,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       b.category = RACER_CAT;
       if (!p.ballCollisions) b.mask = 0xffff & ~RACER_CAT;
       comp.bodies.push(b);
-      this.heroes.push({ comp, body: b, inv: [], held: new Set(), forks: new Set(), bonuses: new Set(), arrived: -1, best: shelfY, bestAt: 0, kicks: 0, streak: 0, lastKick: -10 });
+      this.heroes.push({ comp, body: b, books: new Set(), hasteUntil: -1, slowUntil: -1, doomUntil: -1, shield: false, inv: [], held: new Set(), forks: new Set(), bonuses: new Set(), arrived: -1, best: shelfY, bestAt: 0, kicks: 0, streak: 0, lastKick: -10 });
     }
     this.camX = this.camTargetX = W / 2;
     this.camY = this.camTargetY = shelfY + H * 0.3;
@@ -282,6 +417,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     if (!zones.includes('advanced')) zones[Math.floor(F / 2)] = 'advanced';
     const lanesN = Math.max(2, Math.min(3, Math.round(p.lanes)));
     const plan = this.planSkills(zones, lanesN);
+    this.planBooks(F, lanesN);
     // bonus orbs: one in the advanced zone (two on longer courses)
     const bonusAt = new Set<number>();
     const adv = zones.map((z, i) => (z === 'advanced' ? i : -1)).filter((i) => i >= 0);
@@ -299,39 +435,73 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     let dir = rng.next() < 0.5 ? 1 : -1;
     let spice = 0;
     const style = p.courseStyle;
-    // something happens every few seconds: ramps carry boost pads, and spice pieces (bumpers / pegs) sit between them
+    const fl = FLAVOURS[rng.int(0, FLAVOURS.length)];
+    this.flavour = fl.name;
+    const weights: Record<Piece, number> = { ...fl.w };
+    if (style === 'ramps') weights.pegs = 0;
+    let lastPiece: Piece | null = null;
+    const pickPiece = (): Piece => {
+      if (style === 'pegs' && spice % 2 === 0) return 'pegs';
+      // never the same piece twice in a row
+      const opts = (Object.keys(weights) as Piece[]).filter((k) => weights[k] > 0 && k !== lastPiece);
+      const sum = opts.reduce((a, k) => a + weights[k], 0);
+      let u = rng.next() * sum;
+      for (const k of opts) {
+        u -= weights[k];
+        if (u <= 0) return k;
+      }
+      return opts[opts.length - 1];
+    };
+    // something happens every few seconds: ramps carry boost pads, and spice pieces sit between them
     const spicePiece = () => {
-      const pegs = style === 'pegs' ? spice % 2 === 0 : style === 'ramps' ? false : rng.next() < 0.45;
-      if (pegs) {
+      const kind = pickPiece();
+      lastPiece = kind;
+      if (kind === 'pegs') {
         y = this.buildPegs(y);
         tau += EST.pegs;
-      } else {
+      } else if (kind === 'bumpers') {
         y = this.buildBumpers(y);
         tau += EST.bumpers;
+      } else if (kind === 'zigzag') {
+        const shelves = rng.int(3, 5);
+        y = this.buildZigzag(y, shelves);
+        tau += EST.zigzag * shelves;
+      } else if (kind === 'windmill') {
+        y = this.buildWindmill(y);
+        tau += EST.windmill;
+      } else {
+        y = this.buildFunnelDrop(y);
+        tau += EST.funnel;
       }
       mark();
       spice++;
     };
     const ramp = (boost: boolean) => {
-      y = this.buildRamp(y, dir, boost);
+      const ang = fl.angle[0] + rng.next() * (fl.angle[1] - fl.angle[0]);
+      y = this.buildRamp(y, dir, boost, ang);
+      this.rampMeta[this.rampMeta.length - 1].stretch = stretch;
       dir = -dir;
-      tau += EST.ramp;
+      tau += EST.ramp * Math.sqrt(8 / ang);
       mark();
     };
-    let ramps = 0;
+    let stretch = 0;
+    let spiceEvery = style === 'ramps' ? 3 : rng.int(fl.every[0], fl.every[1] + 1);
     for (let k = 0; k < F; k++) {
+      stretch = k;
       if (k === 0 || zones[k] !== zones[k - 1]) this.zoneStarts.push({ zone: zones[k], y: k === 0 ? this.startY + this.r * 2 + 60 : y - 30 });
       const extra = bonusAt.has(k) ? EST.pegs : 0;
       let lastWasRamp = false;
+      let sinceSpice = 0;
       while (tau + extra < etas[k] - 0.3) {
         const room = etas[k] - (tau + extra);
-        const spiceEvery = style === 'ramps' ? 3 : 2;
-        if (lastWasRamp && ramps % spiceEvery === 0 && room > EST.bumpers * 0.6) {
+        if (lastWasRamp && sinceSpice >= spiceEvery && room > EST.bumpers * 0.6) {
           spicePiece();
           lastWasRamp = false;
+          sinceSpice = 0;
+          if (style !== 'ramps') spiceEvery = rng.int(fl.every[0], fl.every[1] + 1);
         } else {
           ramp(true);
-          ramps++;
+          sinceSpice++;
           lastWasRamp = true;
         }
       }
@@ -346,6 +516,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     }
     // the final stretch into the arena: bumpers, then ramps
     this.lastForkY = y;
+    stretch = F;
     spicePiece();
     while (tau < play - 0.6) ramp(true);
     // the schedule reaches the arena 3 s before the planned end of the course
@@ -422,9 +593,77 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     return { lanes, bonus };
   }
 
-  private buildRamp(y: number, dir: number, boostPad: boolean): number {
+  /**
+   * Books: one per chosen fork, on one lane (never at the last fork: some books act on the next one). All
+   * books of a course are different; 3–5 per course depending on its length.
+   */
+  private planBooks(F: number, lanesN: number): void {
+    const rng = this.bookRng;
+    const forks = Array.from({ length: Math.max(0, F - 1) }, (_, i) => i);
+    for (let i = forks.length - 1; i > 0; i--) {
+      const j = rng.int(0, i + 1);
+      [forks[i], forks[j]] = [forks[j], forks[i]];
+    }
+    const types = [...BOOKS];
+    for (let i = types.length - 1; i > 0; i--) {
+      const j = rng.int(0, i + 1);
+      [types[i], types[j]] = [types[j], types[i]];
+    }
+    const count = Math.min(forks.length, Math.max(3, Math.round(F * 0.6)));
+    for (let k = 0; k < count; k++) this.bookPlan.set(forks[k], { book: types[k], lane: rng.int(0, lanesN) });
+  }
+
+  /**
+   * Free Fall (80 % of courses) and 1–2 theme orbs: on ramps in the middle of a stretch between two forks
+   * (never the ramp straight after or before a fork), each on a different stretch where possible.
+   */
+  private placeSpecials(F: number): void {
+    const rng = this.bookRng;
+    const byStretch = new Map<number, number[]>();
+    this.rampMeta.forEach((m, i) => {
+      if (m.stretch === undefined || m.stretch < 1 || m.stretch >= F) return;
+      byStretch.set(m.stretch, [...(byStretch.get(m.stretch) ?? []), i]);
+    });
+    const mid: number[] = [];
+    const edge: number[] = [];
+    for (const list of byStretch.values()) list.forEach((ri, j) => (j > 0 && j < list.length - 1 ? mid : edge).push(ri));
+    const pool = mid.length >= 3 ? mid : [...mid, ...edge.filter((ri) => byStretch.get(this.rampMeta[ri].stretch!)!.length >= 2)];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = rng.int(0, i + 1);
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const wants: Array<'freefall' | 'theme'> = [];
+    if (rng.next() < 0.8) wants.push('freefall');
+    for (let k = rng.int(1, 3); k > 0; k--) wants.push('theme');
+    const usedStretch = new Set<number>();
+    for (const kind of wants) {
+      // a free fall early enough that there is course left to fall through
+      const ok = (ri: number) => kind !== 'freefall' || this.rampMeta[ri].stretch! <= Math.max(1, Math.floor(F * 0.7));
+      let at = pool.findIndex((ri) => ok(ri) && !usedStretch.has(this.rampMeta[ri].stretch!));
+      if (at < 0) at = pool.findIndex(ok);
+      if (at < 0) continue;
+      const ri = pool.splice(at, 1)[0];
+      const m = this.rampMeta[ri];
+      usedStretch.add(m.stretch!);
+      const u = 0.55;
+      const x = m.xa + (m.xb - m.xa) * u;
+      const y = m.y + m.drop * u - 7 - this.r;
+      const orb = this.addSensor(circle(this.r * 1.5), x, y, kind);
+      orb.category = SENSOR_CAT;
+      orb.tag = this.specials.length;
+      this.specials.push({ kind, x, y, orb, used: -1, by: -1 });
+      // the orb replaces this ramp's boost pad
+      if (m.pad) {
+        this.world.remove(m.pad);
+        this.boosts = this.boosts.filter((b) => b !== m.pad);
+        m.pad = null;
+      }
+    }
+  }
+
+  private buildRamp(y: number, dir: number, boostPad: boolean, angle = 8): number {
     const gap = this.r * 2 + 84;
-    const drop = Math.tan((8 * Math.PI) / 180) * (this.trackW - gap);
+    const drop = Math.tan((angle * Math.PI) / 180) * (this.trackW - gap);
     const xa = dir > 0 ? this.x0 : this.x1;
     const xb = dir > 0 ? this.x1 - gap : this.x0 + gap;
     wall(this, xa, y, xb, y + drop, 14, 'ramp');
@@ -435,13 +674,16 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       const pad = zone(this, 'boost', bx, by, 150, this.r * 2.4, Math.atan2(drop, xb - xa));
       pad.data = { dir };
       this.boosts.push(pad);
-    }
+      this.rampMeta.push({ xa, xb, y, drop, pad });
+    } else this.rampMeta.push({ xa, xb, y, drop, pad: null });
     return y + drop + this.r * 2 + 92;
   }
 
   private buildPegs(y: number, bonus?: Skill, z?: Zone): number {
-    const rows = 4;
-    const sp = this.r * 4.4;
+    // layout variants (the bonus field keeps the standard grid: its orb sits in a gap of the second row)
+    const rows = bonus ? 4 : this.rng.int(3, 6);
+    const sp = this.r * (bonus ? 4.4 : 4.1 + this.rng.next() * 0.9);
+    const shape = !bonus && this.rng.next() < 0.35 ? 'diamond' : 'circle';
     // the outermost pegs stay far enough from the side walls that no ball can wedge between them
     const margin = this.r * 2 + 40;
     const cols = Math.floor((this.trackW - 2 * margin) / sp) + 1;
@@ -450,7 +692,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       const shift = rI % 2 ? sp / 2 : 0;
       for (let c = 0; c < cols - (rI % 2); c++) {
         const x = this.x0 + off + c * sp + shift;
-        peg(this, x, y + 40 + rI * 74, 7, 'circle');
+        peg(this, x, y + 40 + rI * 74, 7, shape);
       }
     }
     if (bonus && z) {
@@ -459,6 +701,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       const x = this.x0 + this.trackW / 2 + side * this.trackW * 0.18;
       const yy = y + 40 + 74 * 1.5;
       const orb = this.addSensor(circle(this.r * 1.6), x, yy, 'bonus');
+      orb.category = SENSOR_CAT;
       orb.tag = this.bonuses.length;
       this.bonuses.push({ skill: bonus, zone: z, orb, x, y: yy });
     }
@@ -469,13 +712,75 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     const cx = (this.x0 + this.x1) / 2;
     const w = this.trackW;
     const br = Math.max(22, this.r * 1.5);
-    const pts: Array<[number, number]> = [
-      [cx - w * 0.25, y + 90],
-      [cx + w * 0.25, y + 90],
-      [cx, y + 230],
-    ];
-    for (const [x, yy] of pts) this.bumpers.push(bumper(this, x, yy, br, '#ff8fd8'));
-    return y + 330;
+    const layout = this.rng.int(0, 3);
+    const pts: Array<[number, number]> =
+      layout === 0
+        ? [
+            [cx - w * 0.25, y + 90],
+            [cx + w * 0.25, y + 90],
+            [cx, y + 230],
+          ]
+        : layout === 1
+          ? [
+              [cx, y + 80],
+              [cx - w * 0.27, y + 200],
+              [cx + w * 0.27, y + 200],
+              [cx, y + 320],
+            ]
+          : [
+              [cx - w * 0.3, y + 90],
+              [cx, y + 150],
+              [cx + w * 0.3, y + 90],
+              [cx - w * 0.15, y + 290],
+              [cx + w * 0.15, y + 290],
+            ];
+    const col = ['#ff8fd8', '#7cf5ff', '#ffd84d'][layout];
+    for (const [x, yy] of pts) this.bumpers.push(bumper(this, x, yy, br, col));
+    return y + (layout === 0 ? 330 : 420);
+  }
+
+  /** zigzag shelves: short steep shelves from alternating walls, the ball rattles down from side to side */
+  private buildZigzag(y: number, shelves: number): number {
+    const tan = Math.tan((16 * Math.PI) / 180);
+    const L = this.trackW * 0.66;
+    const rest = this.trackW - L;
+    let side = this.rng.next() < 0.5 ? 1 : -1;
+    let yy = y + 20;
+    for (let i = 0; i < shelves; i++) {
+      const xa = side > 0 ? this.x0 : this.x1;
+      const xb = side > 0 ? this.x0 + L : this.x1 - L;
+      wall(this, xa, yy, xb, yy + L * tan, 14, 'ramp', '#9ff5d8');
+      // the next shelf starts high enough that its surface stays 2r + 50 below this one everywhere
+      yy += L * tan - rest * tan + this.r * 2 + 50;
+      side = -side;
+    }
+    return yy - (this.r * 2 + 50) + rest * tan + this.r * 2 + 92;
+  }
+
+  /** windmill: a funnel drops the field onto one big rotating paddle that flings the balls apart */
+  private buildWindmill(y: number): number {
+    const cx = (this.x0 + this.x1) / 2;
+    const gapW = this.r * 3.4;
+    const fh = (this.trackW / 2) * Math.tan((24 * Math.PI) / 180);
+    wall(this, this.x0, y, cx - gapW / 2, y + fh, 14, 'funnel');
+    wall(this, this.x1, y, cx + gapW / 2, y + fh, 14, 'funnel');
+    const half = this.trackW * 0.2;
+    const spY = y + fh + half + this.r * 2 + 24;
+    const sp = spinner(this, cx, spY, half * 2, 16, (this.rng.next() < 0.5 ? -1 : 1) * (2 + this.rng.next() * 1.4), '#b388ff');
+    sp.kind = 'spinner';
+    return spY + half + this.r * 2 + 80;
+  }
+
+  /** funnel drop: a funnel to the centre onto a bumper that splits the field left and right */
+  private buildFunnelDrop(y: number): number {
+    const cx = (this.x0 + this.x1) / 2;
+    const gapW = this.r * 3.6;
+    const fh = (this.trackW / 2) * Math.tan((26 * Math.PI) / 180);
+    wall(this, this.x0, y, cx - gapW / 2, y + fh, 14, 'funnel', '#ffb347');
+    wall(this, this.x1, y, cx + gapW / 2, y + fh, 14, 'funnel', '#ffb347');
+    const br = Math.max(22, this.r * 1.3);
+    this.bumpers.push(bumper(this, cx, y + fh + br + this.r * 2 + 40, br, '#ffb347'));
+    return y + fh + br * 2 + this.r * 2 + 150;
   }
 
   private buildFork(y: number, index: number, z: Zone, skills: Skill[], eta: number): number {
@@ -509,11 +814,22 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       wall(this, c - cw / 2, chuteTop, c - cw / 2, chuteTop + chuteH, 12, 'lane');
       wall(this, c + cw / 2, chuteTop, c + cw / 2, chuteTop + chuteH, 12, 'lane');
       const orb = this.addSensor(circle(cw / 2 + 6), c, chuteTop + chuteH / 2, 'skill');
+      orb.category = SENSOR_CAT;
       orb.tag = index;
       orb.data = { lane: l };
       lanes.push({ skill: skills[l], cx: c, orb });
     }
     this.forks.push({ index, zone: z, lanes, topY: y, mouthY, orbY: chuteTop + chuteH / 2, bottomY: chuteTop + chuteH, eta });
+    // a book just below the exit of one lane: every ball leaving that chute reads it
+    const bp = this.bookPlan.get(index);
+    if (bp && bp.lane < lanes.length) {
+      const bx = lanes[bp.lane].cx;
+      const by = chuteTop + chuteH + 30;
+      const orb = this.addSensor(circle(this.r * 1.5), bx, by, 'book');
+      orb.category = SENSOR_CAT;
+      orb.tag = this.bookSpots.length;
+      this.bookSpots.push({ book: bp.book, fork: index, lane: bp.lane, x: bx, y: by, orb });
+    }
     return chuteTop + chuteH + 70;
   }
 
@@ -521,21 +837,39 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     const cx = (this.x0 + this.x1) / 2;
     const floor = y + 420;
     // funnel walls into a wide basin with a gentle V floor; an arrival line at the top
-    wall(this, this.x0, y + 60, this.x0 + this.trackW * 0.12, y + 200, 16, 'arena');
-    wall(this, this.x1, y + 60, this.x1 - this.trackW * 0.12, y + 200, 16, 'arena');
-    wall(this, this.x0, floor - 50, cx, floor, 16, 'arena');
-    wall(this, this.x1, floor - 50, cx, floor, 16, 'arena');
-    zone(this, 'arrive', cx, y + 120, this.trackW, 30);
+    // the arena (and its arrival line) stays during a Free Fall
+    for (const w of [
+      wall(this, this.x0, y + 60, this.x0 + this.trackW * 0.12, y + 200, 16, 'arena'),
+      wall(this, this.x1, y + 60, this.x1 - this.trackW * 0.12, y + 200, 16, 'arena'),
+      wall(this, this.x0, floor - 50, cx, floor, 16, 'arena'),
+      wall(this, this.x1, floor - 50, cx, floor, 16, 'arena'),
+    ])
+      w.category = KEEP_CAT;
+    zone(this, 'arrive', cx, y + 120, this.trackW, 30).category = SENSOR_CAT;
     return floor;
   }
 
   // ---- simulation --------------------------------------------------------------------------------------------
   protected raceStarted(): boolean {
-    // during the calculation the leaderboard is driven by the ceremony (no course-position lead changes)
-    return this.started && this.ceremonyStart < 0;
+    // the leader marker appears once the field has spread out (all balls start level: no default leader);
+    // during the calculation the leaderboard is driven by the ceremony
+    return this.started && this.ceremonyStart < 0 && this.time >= GO_TIME + 1.2;
   }
 
-  /** course position never makes a leader: the gameplay order is the calculation order */
+  /** race standing: arrived balls first (earliest first), then the rest by distance down the course (×1000) */
+  private raceMetric(ci: number): number {
+    const h = this.heroes[ci];
+    if (!h) return 0;
+    if (h.arrived >= 0) return 2000 - h.arrived;
+    return (1000 * Math.max(0, h.body.y - this.startY)) / Math.max(1, this.arenaY - this.startY);
+  }
+
+  protected rankMetric(c: Competitor): number {
+    if (this.ceremonyStart >= 0 && this.time >= this.ceremonyStart) return super.rankMetric(c);
+    return this.raceMetric(c.index);
+  }
+
+  /** during the course: race position (the crown follows the real leader); in the ceremony: power */
   ranking(): Competitor[] {
     if (this.ceremonyStart >= 0 && this.time >= this.ceremonyStart) {
       const done = new Set(this.calc.filter((c) => this.time >= c.insertAt).map((c) => c.ci));
@@ -546,7 +880,14 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         return b.score - a.score || this.calcOrder.indexOf(a.index) - this.calcOrder.indexOf(b.index);
       });
     }
-    return [...this.competitors];
+    return [...this.competitors].sort((a, b) => this.raceMetric(b.index) - this.raceMetric(a.index) || a.index - b.index);
+  }
+
+  /** skill ids that make up a hero's power: its collection, then the first-finish bonus if it arrived first */
+  powerIds(hi: number): string[] {
+    const ids = this.heroes[hi].inv.map((q) => q.id);
+    if (hi === this.firstFinish) ids.push(FIRST_FINISH_ID);
+    return ids;
   }
 
   protected beforeStep(): void {
@@ -559,6 +900,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       this.entEvent({ type: 'race-start', intensity: 0.6, importance: 2 });
     }
     if (!this.started || this.ceremonyStart >= 0) return;
+    this.settleLandings();
     const yStar = this.scheduleY(t);
     for (const h of this.heroes) {
       const b = h.body;
@@ -567,12 +909,38 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         b.linearDamping = 1.2;
         continue;
       }
+      if (this.flights.has(b)) {
+        h.best = Math.max(h.best, b.y);
+        h.bestAt = t;
+        continue;
+      }
+      if (this.ghosts.has(b)) {
+        // Free Fall: plain gravity through the switched-off track, with a speed cap
+        b.gravityScale = 1;
+        b.linearDamping = 0;
+        if (b.vy > FALL_MAX_VY) b.vy = FALL_MAX_VY;
+        h.best = Math.max(h.best, b.y);
+        h.bestAt = t;
+        continue;
+      }
       // pacing assist: a ball well behind the schedule gets a little more gravity, one well ahead a little
       // less and some drag; inside ±260 px nothing changes, so the physics decides the order and the lanes
       const d = yStar - b.y;
       const dd = Math.abs(d) < 220 ? 0 : d - Math.sign(d) * 220;
       b.gravityScale = Math.max(0.45, Math.min(2.4, 1 + dd / 240));
       b.linearDamping = dd < 0 ? Math.min(1.6, -dd / 380) : this.p.airDrag;
+      // book effects (race only)
+      if (h.doomUntil > t) {
+        b.gravityScale = Math.min(b.gravityScale, 0.55);
+        b.linearDamping = Math.max(b.linearDamping, 2);
+      } else if (h.slowUntil > t) {
+        b.gravityScale = Math.min(b.gravityScale, 0.75);
+        b.linearDamping = Math.max(b.linearDamping, 1.1);
+      }
+      if (h.hasteUntil > t) {
+        b.gravityScale = Math.max(b.gravityScale, 1.7);
+        b.linearDamping = 0;
+      }
       // anti-stuck
       if (b.y > h.best + 6) {
         h.best = b.y;
@@ -588,6 +956,467 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         b.vy -= 180 + 140 * Math.min(4, h.streak);
       }
     }
+    this.updateGuides();
+    this.updateClones(t);
+    this.updateGhosts(t);
+    this.updateFlights(t);
+  }
+
+  // ---- Free Fall, themes ---------------------------------------------------------------------------------------
+  /** the collision mask a racer (or Twins copy) has normally */
+  private normalMask(b: Body): number {
+    const clone = this.clones.some((c) => c.body === b);
+    return clone || !this.p.ballCollisions ? 0xffff & ~RACER_CAT : 0xffff;
+  }
+
+  private ghost(b: Body): void {
+    this.ghosts.add(b);
+    if (!this.flights.has(b)) b.mask = this.normalMask(b) & ~WORLD_CAT;
+  }
+
+  /** true when `b` overlaps any piece of track geometry (so it cannot be made solid there) */
+  private overlapsTrack(b: Body): boolean {
+    const m = this.scratchM;
+    for (const o of this.world.bodies) {
+      if (!o.alive || o.sensor || o.type === 'dynamic' || (o.category & WORLD_CAT) === 0) continue;
+      if (o.maxX < b.minX - 2 || b.maxX < o.minX - 2 || o.maxY < b.minY - 2 || b.maxY < o.minY - 2) continue;
+      if (collide(b, o, m) && m.count > 0) return true;
+    }
+    return false;
+  }
+
+  private startFreeFall(hi: number, sp: Special): void {
+    const t = this.time;
+    sp.used = t;
+    sp.by = hi;
+    this.freeFallAt = t;
+    this.freeFallUntil = t + FREE_FALL_SECONDS;
+    for (const h of this.heroes) if (h.arrived < 0) this.ghost(h.body);
+    for (const c of this.clones) if (c.body.alive) this.ghost(c.body);
+    this.emit('break', 0.9, 4);
+    this.emit('cue', 0.8, 2);
+    this.burst(sp.x, sp.y, '#ffffff', 40, 700, 6);
+    const name = this.heroes[hi].comp.name;
+    this.entEvent({ type: 'milestone', comps: [hi], intensity: 1, importance: 8, x: sp.x, y: sp.y, label: `say:FREE FALL!|${name} switched off the track for ${FREE_FALL_SECONDS} s` });
+    // another ball comments
+    const other = this.pickSpeaker((i) => i !== hi);
+    if (other >= 0) this.trySay(other, 'freefall', ['Weeeee!', `Thanks ${name}!`, "I'm falling, baby!", 'Bring it back!'], 0.85);
+  }
+
+  /** after the free fall each ball becomes solid again as soon as it is clear of all track geometry */
+  private updateGhosts(t: number): void {
+    if (!this.ghosts.size || t < this.freeFallUntil) return;
+    for (const b of [...this.ghosts]) {
+      if (!b.alive) {
+        this.ghosts.delete(b);
+        continue;
+      }
+      if (this.flights.has(b)) {
+        // the landing restores the normal mask
+        this.ghosts.delete(b);
+        continue;
+      }
+      if (b.vy > FALL_MAX_VY) b.vy = FALL_MAX_VY;
+      if (!this.overlapsTrack(b)) {
+        b.mask = this.normalMask(b);
+        this.ghosts.delete(b);
+      }
+    }
+  }
+
+  private changeTheme(hi: number, sp: Special): void {
+    const t = this.time;
+    sp.used = t;
+    sp.by = hi;
+    let next = this.bookRng.int(0, THEMES.length);
+    if (next === this.themeIdx) next = (next + 1) % THEMES.length;
+    this.themePrev = this.themeIdx;
+    this.themeIdx = next;
+    this.themeAt = t;
+    this.emit('evolve', 0.9, 6);
+    for (const h of this.heroes) this.burst(h.body.x, h.body.y, THEMES[next].wall, 16, 420, 5);
+    this.burst(sp.x, sp.y, THEMES[next].wall, 40, 700, 6);
+    const name = this.heroes[hi].comp.name;
+    this.entEvent({ type: 'milestone', comps: [hi], intensity: 0.9, importance: 7, x: sp.x, y: sp.y, label: `say:NEW WORLD: ${THEMES[next].name}!|${name} changed the theme` });
+    // the one who changed it likes it; the others are not so sure
+    const k = this.dialogRng.int(0, 3);
+    if (k === 0) this.trySay(hi, 'theme', ["Yes! That's what I'm talking about!"], 0.8);
+    else {
+      const other = this.pickSpeaker((i) => i !== hi);
+      if (other >= 0) this.trySay(other, 'theme', [k === 1 ? "I don't like this color..." : 'Are we in a different place?'], 0.8);
+    }
+  }
+
+  // ---- dialogs -----------------------------------------------------------------------------------------------
+  /**
+   * Speech bubbles: rare by design. Each video gets a budget of 1–5, at least 6 s apart, each kind at most
+   * once, and every chance to speak is a dice roll, so the same situation does not always produce a line.
+   */
+  private trySay(hero: number, kind: string, lines: string[], chance: number): boolean {
+    const t = this.time;
+    const h = this.heroes[hero];
+    if (!h || h.arrived >= 0 || this.ceremonyStart >= 0) return false;
+    if (this.dialogBudget <= 0 || t - this.lastDialog < 6 || this.dialogKinds.has(kind)) return false;
+    if (this.dialogRng.next() > chance) return false;
+    this.dialogBudget--;
+    this.lastDialog = t;
+    this.dialogKinds.add(kind);
+    this.dialogs.push({ hero, text: lines[this.dialogRng.int(0, lines.length)], t });
+    this.emit('cue', 0.35, 6 + hero);
+    return true;
+  }
+
+  /** a racing ball that is on screen and matches `ok` (random among them), −1 if none */
+  private pickSpeaker(ok: (i: number) => boolean): number {
+    const top = this.camY - this.height / 2;
+    const cand = this.heroes
+      .map((h, i) => ({ h, i }))
+      .filter(({ h, i }) => ok(i) && h.arrived < 0 && h.body.y > top + 120 && h.body.y < top + this.height - 120)
+      .map(({ i }) => i);
+    return cand.length ? cand[this.dialogRng.int(0, cand.length)] : -1;
+  }
+
+  /** situations: a ball far behind, one far ahead, balls bunched up (checked four times a second) */
+  private updateDialogs(t: number): void {
+    if (this.stepIndex % 60 !== 0 || this.dialogBudget <= 0 || t < GO_TIME + 4 || this.ghosts.size) return;
+    const racing = this.heroes.map((h, i) => ({ h, i })).filter(({ h }) => h.arrived < 0 && !this.flights.has(h.body));
+    if (racing.length < 2) return;
+    racing.sort((a, b) => b.h.body.y - a.h.body.y);
+    const H = this.height;
+    const lead = racing[0];
+    const last = racing[racing.length - 1];
+    const cond = (key: string, on: boolean, hold: number, act: () => void) => {
+      if (!on) {
+        this.dialogSince.delete(key);
+        return;
+      }
+      const since = this.dialogSince.get(key) ?? t;
+      this.dialogSince.set(key, since);
+      if (t - since >= hold && t >= (this.dialogRetry.get(key) ?? 0)) {
+        act();
+        // whatever the dice said, this situation is not asked again for a while
+        this.dialogRetry.set(key, t + 15);
+      }
+    };
+    cond('behind', lead.h.body.y - last.h.body.y > H * 0.5, 1.2, () => {
+      if (this.pickSpeaker((i) => i === last.i) >= 0) this.trySay(last.i, 'behind', ['Hey, wait for me guys!', 'Guys? Wait up!'], 0.55);
+    });
+    cond('ahead', lead.h.body.y - racing[1].h.body.y > H * 0.42, 1.2, () => {
+      if (this.pickSpeaker((i) => i === lead.i) >= 0) this.trySay(lead.i, 'ahead', ["I'm gonna reach the end, losers!", 'Catch me if you can!'], 0.55);
+    });
+    let pair: [number, number] | null = null;
+    for (let a = 0; a < racing.length && !pair; a++)
+      for (let b = a + 1; b < racing.length; b++) {
+        const A = racing[a].h.body;
+        const B = racing[b].h.body;
+        if (Math.hypot(A.x - B.x, A.y - B.y) < this.r * 3) {
+          pair = [racing[a].i, racing[b].i];
+          break;
+        }
+      }
+    cond('close', !!pair, 2, () => {
+      const sp = this.pickSpeaker((i) => !!pair && pair.includes(i));
+      if (sp >= 0) this.trySay(sp, 'close', ['Get some space, guys!', 'Hey, personal space!'], 0.35);
+    });
+  }
+
+  // ---- books ---------------------------------------------------------------------------------------------------
+  /** starts a scripted flight: no collisions (and no sensors) until it lands at (x1, y1) */
+  private fly(b: Body, x1: number, y1: number, dur: number, arc: number): void {
+    const prev = this.flights.get(b);
+    this.flights.set(b, { x0: b.x, y0: b.y, x1, y1, t0: this.time, dur, arc, mask: prev ? prev.mask : this.normalMask(b) });
+    b.mask = 0;
+  }
+
+  private updateFlights(t: number): void {
+    const dt = 1 / PHYSICS_HZ;
+    for (const [b, f] of this.flights) {
+      if (!b.alive) {
+        this.flights.delete(b);
+        continue;
+      }
+      const u = Math.min(1, (t + dt - f.t0) / f.dur);
+      const e = u * u * (3 - 2 * u);
+      const px = f.x0 + (f.x1 - f.x0) * e;
+      const py = f.y0 + (f.y1 - f.y0) * e - f.arc * Math.sin(Math.PI * u);
+      b.gravityScale = 0;
+      b.linearDamping = 0;
+      b.vx = (px - b.x) / dt;
+      b.vy = (py - b.y) / dt;
+      if (u >= 1) {
+        // landed: next step it falls normally
+        this.flights.delete(b);
+        b.mask = this.ghosts.has(b) ? f.mask & ~WORLD_CAT : f.mask;
+        this.pendingLand.push(b);
+      }
+    }
+  }
+
+  /** bodies that landed this step get their normal motion back on the next one */
+  private pendingLand: Body[] = [];
+
+  private settleLandings(): void {
+    for (const b of this.pendingLand) {
+      if (!b.alive) continue;
+      b.vx = 0;
+      b.vy = 60;
+      b.gravityScale = 1;
+    }
+    this.pendingLand = [];
+  }
+
+  /** guided lane entries (Fortune, Twins): just before the fork the ball glides over the paddle into its lane */
+  private updateGuides(): void {
+    for (const [b, g] of this.guides) {
+      const f = this.forks[g.fork];
+      if (!b.alive || !f || b.y > f.bottomY) {
+        this.guides.delete(b);
+        continue;
+      }
+      if (this.flights.has(b)) continue;
+      const clone = this.clones.find((c) => c.body === b);
+      const ownerNear = clone ? this.heroes[clone.owner].body.y >= f.topY - 30 : false;
+      if (b.y >= f.topY - 30 || ownerNear) {
+        const lane = f.lanes[g.lane];
+        this.fly(b, lane.cx, f.mouthY - this.r - 8, 0.8, 60);
+        this.guides.delete(b);
+      }
+    }
+  }
+
+  private updateClones(t: number): void {
+    for (const c of this.clones) {
+      if (!c.body.alive) continue;
+      const owner = this.heroes[c.owner];
+      if (c.removeAt < 0) {
+        const f = this.forks[c.fork];
+        if (!this.flights.has(c.body)) {
+          // the copy keeps pace with its owner
+          c.body.gravityScale = owner.body.gravityScale;
+          c.body.linearDamping = owner.body.linearDamping;
+          if (this.ghosts.has(c.body) && c.body.vy > FALL_MAX_VY) c.body.vy = FALL_MAX_VY;
+        }
+        if (!f || c.body.y > f.bottomY + 60 || t - c.t0 > 20 || owner.arrived >= 0) c.removeAt = t;
+      }
+      if (c.removeAt >= 0 && t >= c.removeAt) {
+        this.burst(c.body.x, c.body.y, owner.comp.color, 18, 360, 5);
+        this.flights.delete(c.body);
+        this.guides.delete(c.body);
+        this.removeObject(c.body);
+      }
+    }
+    this.clones = this.clones.filter((c) => c.body.alive);
+  }
+
+  private readBook(hi: number, spot: BookSpot): void {
+    const h = this.heroes[hi];
+    const b = h.body;
+    const t = this.time;
+    const bk = spot.book;
+    const name = h.comp.name.toUpperCase();
+    const next = this.forks[spot.fork + 1];
+    const racing = this.heroes.map((_, i) => i).filter((i) => i !== hi && this.heroes[i].arrived < 0 && !this.flights.has(this.heroes[i].body));
+    this.bookFx.push({ kind: 'read', hero: hi, book: bk, t });
+    this.emit('evolve', 0.6, 4 + hi);
+    this.burst(b.x, b.y, bk.color, 24, 420, 5);
+    let say = `${name} READS THE ${bk.name.toUpperCase()}!`;
+    let sub = bk.effect;
+    let outcome = 'done';
+    let target: number | undefined;
+    const vname = (i: number) => this.heroes[i].comp.name.toUpperCase();
+    // hostile books: a Valhalla shield on the target blocks the book and is used up
+    const blocked = (vi: number): boolean => {
+      const v = this.heroes[vi];
+      if (!v.shield) return false;
+      v.shield = false;
+      this.bookFx.push({ kind: 'blocked', hero: vi, book: bk, t });
+      this.burst(v.body.x, v.body.y, '#ffd166', 30, 520, 6);
+      this.emit('break', 0.7, 3);
+      return true;
+    };
+    switch (bk.id) {
+      case 'twins': {
+        if (!next) break;
+        const L = next.lanes.length;
+        const own = this.bookRng.int(0, L);
+        const cl = (own + 1 + this.bookRng.int(0, L - 1)) % L;
+        const side = b.x < (this.x0 + this.x1) / 2 ? 1 : -1;
+        const x = Math.max(this.x0 + this.r + 12, Math.min(this.x1 - this.r - 12, b.x + side * this.r * 2.4));
+        const cb = this.spawnObject(this.p.objectType, this.r, x, b.y, { color: h.comp.color, team: h.comp.index, force: true, restitution: b.restitution, friction: b.friction, vx: b.vx, vy: b.vy });
+        if (!cb) {
+          outcome = 'nothing';
+          break;
+        }
+        // the copy never collides with racers (and so never with its owner)
+        cb.category = RACER_CAT;
+        cb.mask = 0xffff & ~RACER_CAT;
+        this.clones.push({ owner: hi, body: cb, fork: next.index, t0: t, removeAt: -1 });
+        if (this.ghosts.has(b)) this.ghost(cb);
+        this.guides.set(b, { fork: next.index, lane: own });
+        this.guides.set(cb, { fork: next.index, lane: cl });
+        say = `${name} SPLITS IN TWO!`;
+        sub = 'two balls, two skills at the next fork';
+        this.trySay(hi, 'twins', ['Double trouble!', 'Two of me!'], 0.5);
+        break;
+      }
+      case 'theft': {
+        // the closest rival that holds a skill the thief does not have yet
+        let best = -1;
+        let bd = Infinity;
+        for (const [i, v] of this.heroes.entries()) {
+          if (i === hi || !v.inv.some((q) => !h.held.has(q.id))) continue;
+          const d = Math.hypot(v.body.x - b.x, v.body.y - b.y);
+          if (d < bd) {
+            bd = d;
+            best = i;
+          }
+        }
+        if (best < 0) {
+          outcome = 'nothing';
+          sub = 'nobody has a skill to steal';
+          break;
+        }
+        target = best;
+        say = `${name} TRIES TO STEAL FROM ${vname(best)}!`;
+        if (blocked(best)) {
+          outcome = 'blocked';
+          sub = `Valhalla's shield protects ${this.heroes[best].comp.name}`;
+          break;
+        }
+        const v = this.heroes[best];
+        let k = v.inv.length - 1;
+        while (k >= 0 && h.held.has(v.inv[k].id)) k--;
+        const q = v.inv.splice(k, 1)[0];
+        v.held = new Set(v.inv.map((x) => x.id));
+        v.comp.progress = v.inv.length / 10;
+        h.inv.push({ id: q.id, t });
+        h.held.add(q.id);
+        h.comp.progress = h.inv.length / 10;
+        const sk = skill(q.id);
+        this.bookFx.push({ kind: 'steal', hero: hi, book: bk, t, from: best, skill: sk });
+        this.emit('chain', 0.7, 2);
+        say = `${name} STEALS FROM ${vname(best)}!`;
+        sub = `${sk.name} changes hands`;
+        this.trySay(best, 'theft', ['Hey! Give it back!', 'Thief!'], 0.55);
+        break;
+      }
+      case 'wings': {
+        if (!next) break;
+        this.fly(b, (this.x0 + this.x1) / 2, next.topY - this.r - 30, 1.3, 160);
+        say = `${name} TAKES FLIGHT!`;
+        sub = 'straight to the next fork';
+        this.trySay(hi, 'wings', ['I can fly!', 'See you up front!'], 0.5);
+        break;
+      }
+      case 'doom': {
+        const lead = racing.sort((x, y) => this.raceMetric(y) - this.raceMetric(x))[0];
+        if (lead === undefined) {
+          outcome = 'nothing';
+          break;
+        }
+        target = lead;
+        say = `DOOM FALLS ON ${vname(lead)}!`;
+        if (blocked(lead)) {
+          outcome = 'blocked';
+          sub = `Valhalla's shield protects ${this.heroes[lead].comp.name}`;
+          break;
+        }
+        this.heroes[lead].doomUntil = t + 3;
+        this.emit('break', 0.8, 1);
+        sub = `${this.heroes[lead].comp.name} is cursed: heavy for 3 s`;
+        this.trySay(lead, 'doom', ['Why me?!', 'I feel so heavy...'], 0.55);
+        break;
+      }
+      case 'valhalla': {
+        h.shield = true;
+        h.hasteUntil = Math.max(h.hasteUntil, t + 2);
+        say = `VALHALLA BLESSES ${name}!`;
+        sub = 'shielded from the next curse';
+        break;
+      }
+      case 'fortune': {
+        if (!next) break;
+        let lane = 0;
+        next.lanes.forEach((ln, i) => {
+          if (RARITY_RANK[ln.skill.rarity] > RARITY_RANK[next.lanes[lane].skill.rarity]) lane = i;
+        });
+        this.guides.set(b, { fork: next.index, lane });
+        say = `FORTUNE SMILES ON ${name}!`;
+        sub = `guided to ${next.lanes[lane].skill.name}`;
+        break;
+      }
+      case 'haste': {
+        h.hasteUntil = Math.max(h.hasteUntil, t + 4);
+        say = `${name} GETS HASTE!`;
+        sub = 'speed surge for 4 s';
+        break;
+      }
+      case 'time': {
+        let hit = 0;
+        for (const i of racing) {
+          if (blocked(i)) continue;
+          this.heroes[i].slowUntil = Math.max(this.heroes[i].slowUntil, t + 2.5);
+          hit++;
+        }
+        if (!hit) outcome = racing.length ? 'blocked' : 'nothing';
+        say = `${name} SLOWS TIME!`;
+        sub = hit ? 'every rival slowed for 2.5 s' : 'no rival is affected';
+        break;
+      }
+      case 'swap': {
+        const mine = this.raceMetric(hi);
+        const ahead = racing.filter((i) => this.raceMetric(i) > mine).sort((x, y) => this.raceMetric(x) - this.raceMetric(y))[0];
+        if (ahead === undefined) {
+          // already in front: the book turns into a burst of speed
+          h.hasteUntil = Math.max(h.hasteUntil, t + 3);
+          outcome = 'haste';
+          sub = 'nobody ahead: a burst of speed instead';
+          break;
+        }
+        target = ahead;
+        say = `${name} SWAPS WITH ${vname(ahead)}!`;
+        if (blocked(ahead)) {
+          outcome = 'blocked';
+          sub = `Valhalla's shield protects ${this.heroes[ahead].comp.name}`;
+          break;
+        }
+        const o = this.heroes[ahead];
+        const a = o.body;
+        this.burst(b.x, b.y, bk.color, 20, 420, 5);
+        this.burst(a.x, a.y, bk.color, 20, 420, 5);
+        [b.x, a.x] = [a.x, b.x];
+        [b.y, a.y] = [a.y, b.y];
+        [b.vx, a.vx] = [a.vx, b.vx];
+        [b.vy, a.vy] = [a.vy, b.vy];
+        h.best = b.y;
+        o.best = a.y;
+        h.bestAt = o.bestAt = t;
+        sub = `${h.comp.name} and ${o.comp.name} trade places`;
+        this.trySay(ahead, 'swap', ['No fair!', 'Hey, that was my spot!'], 0.55);
+        break;
+      }
+      case 'chaos': {
+        let hit = 0;
+        for (const i of racing) {
+          if (blocked(i)) continue;
+          const v = this.heroes[i].body;
+          v.vx += (this.bookRng.next() < 0.5 ? -1 : 1) * (350 + 250 * this.bookRng.next());
+          v.vy -= 350;
+          this.burst(v.x, v.y, bk.color, 16, 380, 5);
+          hit++;
+        }
+        if (!hit) outcome = racing.length ? 'blocked' : 'nothing';
+        else {
+          const v = this.pickSpeaker((i) => racing.includes(i));
+          if (v >= 0) this.trySay(v, 'chaos', ['Whoa!', 'Who did that?!'], 0.5);
+        }
+        say = `CHAOS FROM ${name}!`;
+        sub = hit ? 'every rival is blasted' : 'no rival is affected';
+        break;
+      }
+    }
+    this.bookLog.push({ hero: hi, book: bk.id, t, target, outcome });
+    this.entEvent({ type: 'milestone', comps: [hi], intensity: 0.8, importance: 6, x: b.x, y: b.y, label: `say:${say}|${sub}` });
   }
 
   protected afterStep(): void {
@@ -607,6 +1436,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         this.entEvent({ type: 'milestone', intensity: 0.7, importance: 6, label: 'say:FINAL STRETCH!|next stop: the arena' });
       }
       this.updatePreviews(t);
+      this.updateDialogs(t);
       this.updateCamera();
       // stragglers: the safety fallback (counted and rejected by the preflight)
       if (this.arrivedCount < this.heroes.length && t > this.gameplayEnd + 6) {
@@ -623,9 +1453,12 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     } else if (this.ceremonyStart >= 0) {
       this.camTargetY = this.arenaY + 260 - this.height * 0.08;
     }
+    // book visuals older than 2 s are dropped (simulation side, so drawing stays a pure read)
+    if (this.stepIndex % 60 === 0 && this.bookFx.length) this.bookFx = this.bookFx.filter((fx) => t - fx.t < 2);
     // ceremony cues
     while (this.cueIdx < this.cues.length && this.cues[this.cueIdx].t <= t) this.cues[this.cueIdx++].fn();
-    if (this.ceremonyEnd >= 0 && !this.resultCalled && t >= this.ceremonyEnd + Math.max(0, this.celebSeconds - this.cinema.celebrationSeconds)) {
+    // the result is declared the moment the champion is revealed (the result banner / engagement line follow at once)
+    if (this.ceremonyEnd >= 0 && !this.resultCalled && t >= this.ceremonyEnd) {
       this.resultCalled = true;
       const champs = this.champion.map((i) => this.heroes[i].comp);
       const top = this.calc.find((c) => c.ci === this.champion[0])!;
@@ -701,9 +1534,35 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
 
   protected onSensorEnter(s: Body, o: Body): void {
     if (o.team < 0) return;
+    const clone = this.clones.find((c) => c.body === o);
+    if (clone) {
+      // a Twins copy collects one skill for its owner at its fork, then vanishes
+      if (s.kind === 'skill' && clone.removeAt < 0 && s.tag === clone.fork && this.ceremonyStart < 0) {
+        const lane = this.forks[s.tag].lanes[Number(s.data?.lane ?? 0)];
+        this.collect(clone.owner, lane.skill, s.x, s.y);
+        clone.removeAt = this.time + 0.15;
+      }
+      return;
+    }
     const hi = this.heroes.findIndex((h) => h.body === o);
     if (hi < 0) return;
     const h = this.heroes[hi];
+    if ((s.kind === 'freefall' || s.kind === 'theme') && this.ceremonyStart < 0 && h.arrived < 0) {
+      const sp = this.specials[s.tag];
+      if (!sp || sp.used >= 0) return;
+      // one free fall at a time
+      if (sp.kind === 'freefall') {
+        if (this.ghosts.size || this.time < this.freeFallUntil) return;
+        this.startFreeFall(hi, sp);
+      } else this.changeTheme(hi, sp);
+      return;
+    }
+    if (s.kind === 'book' && this.ceremonyStart < 0 && h.arrived < 0) {
+      if (h.books.has(s.tag)) return;
+      h.books.add(s.tag);
+      this.readBook(hi, this.bookSpots[s.tag]);
+      return;
+    }
     if (s.kind === 'skill' && this.ceremonyStart < 0) {
       if (h.forks.has(s.tag)) return;
       const f = this.forks[s.tag];
@@ -738,7 +1597,10 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     this.burst(x, y, RARITY_COLOR[s.rarity], 10 + rank * 8, 260 + rank * 90, 4 + rank);
     if (big) {
       this.burst(x, y, '#ffffff', 16, 520, 4);
-      if (s.rarity === 'mythical') this.emit('win', 0.6, 2);
+      if (s.rarity === 'mythical') {
+        this.emit('win', 0.6, 2);
+        this.trySay(hi, 'mythical', ['So shiny!', 'Mythical, baby!'], 0.6);
+      }
       this.entEvent({
         type: 'milestone',
         comps: [hi],
@@ -756,6 +1618,12 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     this.arrivedCount++;
     this.emit('checkpoint', 0.6, 9);
     this.burst(h.body.x, h.body.y, h.comp.color, 18, 380, 5);
+    if (this.arrivedCount === 1) {
+      this.firstFinish = this.heroes.indexOf(h);
+      this.emit('win', 0.6, 3);
+      this.burst(h.body.x, h.body.y, '#ffd84d', 30, 560, 6);
+      this.entEvent({ type: 'milestone', comps: [this.firstFinish], intensity: 0.9, importance: 7, x: h.body.x, y: h.body.y, label: `say:${h.comp.name.toUpperCase()} FINISHES FIRST!|+${FIRST_FINISH_BONUS} power bonus` });
+    }
     if (this.arrivedCount === this.heroes.length) {
       this.entEvent({ type: 'milestone', intensity: 0.8, importance: 7, label: 'say:CALCULATION TIME!|who has the most power?' });
     }
@@ -792,8 +1660,12 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   private beginCeremony(at: number): void {
     this.ceremonyStart = at;
     for (const c of this.competitors) c.progress = 0;
+    for (const c of this.clones) if (c.body.alive) this.removeObject(c.body);
+    this.clones = [];
+    for (const b of this.ghosts) if (b.alive && !this.flights.has(b)) b.mask = this.normalMask(b);
+    this.ghosts.clear();
     const order = this.calcOrder;
-    const results = order.map((ci) => ({ ci, ...calculate(this.heroes[ci].inv.map((q) => q.id), this.p.startPower) }));
+    const results = order.map((ci) => ({ ci, ...calculate(this.powerIds(ci), this.p.startPower) }));
     // timing adapted to the actual skills: simple 0.8–1 s, important 1.5–2 s
     const fixed = results.length * (T_HEAD + T_FINAL + T_INSERT);
     const skillT = results.reduce((a, r) => a + r.steps.reduce((x, st) => x + (isImportant(st) ? T_IMPORTANT : T_SIMPLE), 0), 0);
@@ -827,8 +1699,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     // champion (authoritative final power; ties are shared) and its MVP skill
     const best = Math.max(...this.calc.map((c) => c.final));
     this.champion = this.calc.filter((c) => c.final === best).map((c) => c.ci);
-    const champ = this.heroes[this.champion[0]];
-    this.mvp = mvpSkill(champ.inv.map((q) => q.id), this.p.startPower);
+    this.mvp = mvpSkill(this.powerIds(this.champion[0]), this.p.startPower);
     this.scheduleCues();
   }
 
@@ -933,6 +1804,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   // ---- drawing -----------------------------------------------------------------------------------------------
   protected drawEnvironment(ctx: CanvasRenderingContext2D, assets: RenderAssets): void {
     const t = this.time;
+    this.drawThemeBackground(ctx, t);
     // zone backdrops
     const zs = this.zoneStarts;
     for (let i = 0; i < zs.length; i++) {
@@ -947,7 +1819,12 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       ctx.fillText(ZONE_LABEL[zs[i].zone], (this.x0 + this.x1) / 2, y0 + 4);
       ctx.fillRect(this.x0, y0 + 26, this.trackW, 3);
     }
-    for (const b of this.boosts) drawZone(ctx, b, '#7cf5ff', 'boost', t, Number(b.data?.dir ?? 1) > 0 ? b.angle : b.angle + Math.PI);
+    // the arrows point the way the pad pushes (down the ramp): the pad's angle already follows the slope,
+    // so it is only flipped when it faces against the push direction
+    for (const b of this.boosts) {
+      const dir = Number(b.data?.dir ?? 1);
+      drawZone(ctx, b, '#7cf5ff', 'boost', t, Math.cos(b.angle) * dir >= 0 ? b.angle : b.angle + Math.PI);
+    }
     // arena
     const cx = (this.x0 + this.x1) / 2;
     const ay = this.arenaY;
@@ -956,8 +1833,8 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     ctx.fillStyle = '#ffd84d';
     ctx.font = 'bold 40px Arial, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('CALCULATION ARENA', cx, ay + 20);
-    this.drawFixedBodies(ctx, (b) => b.kind !== 'start-gate' || !this.started);
+    ctx.fillText('ARENA', cx, ay + 20);
+    this.drawTrack(ctx, t);
     // skill orbs with names
     const glow = 0.5 + 0.5 * Math.sin(t * 4);
     for (const f of this.forks) {
@@ -983,6 +1860,27 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         ctx.fillText(op, lane.cx, ly - fs * 0.05);
       }
     }
+    // books at the lane exits
+    for (const sp of this.bookSpots) {
+      const sz = this.r * 2.4;
+      drawBookIcon(ctx, sp.book, sp.x, sp.y + 4 * Math.sin(t * 3 + sp.fork), sz, glow);
+      const laneW = this.trackW / this.forks[sp.fork].lanes.length;
+      ctx.font = `bold ${Math.round(Math.min(22, Math.max(16, laneW / 13)))}px Arial, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+      const ly = sp.y - sz * 0.5 - 16;
+      ctx.strokeText(sp.book.name.toUpperCase(), sp.x, ly);
+      ctx.fillStyle = sp.book.color;
+      ctx.fillText(sp.book.name.toUpperCase(), sp.x, ly);
+    }
+    // Free Fall and theme orbs
+    for (const sp of this.specials) {
+      if (sp.used >= 0 && t - sp.used > 0.5) continue;
+      const a = sp.used >= 0 ? 1 - (t - sp.used) / 0.5 : 1;
+      this.drawSpecial(ctx, sp, t, a);
+    }
     for (const bo of this.bonuses) {
       if (!bo.orb.alive) continue;
       drawSkillIcon(ctx, bo.skill, bo.x, bo.y, this.r * 3.2 + 10, glow);
@@ -994,10 +1892,188 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     void assets;
   }
 
+  /** theme background over the settings' one (cross-fades in 0.6 s) */
+  private drawThemeBackground(ctx: CanvasRenderingContext2D, t: number): void {
+    if (this.themeIdx < 0 || t < this.themeAt) return;
+    const W = this.width;
+    const H = this.height;
+    // generous rect: the presentation camera may zoom out a little
+    const x = this.camX - W;
+    const y = this.camY - H;
+    const paint = (idx: number, alpha: number) => {
+      const th = THEMES[idx];
+      const g = ctx.createLinearGradient(0, this.camY - H / 2, 0, this.camY + H / 2);
+      g.addColorStop(0, th.top);
+      g.addColorStop(1, th.bottom);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = g;
+      ctx.fillRect(x, y, W * 2, H * 2);
+      ctx.restore();
+    };
+    const u = Math.min(1, (t - this.themeAt) / 0.6);
+    if (u < 1 && this.themePrev >= 0) paint(this.themePrev, 1);
+    paint(this.themeIdx, u);
+  }
+
+  /** track colour of a body under the current theme (accent pieces keep their own colour) */
+  private trackColor(b: Body, t: number): string {
+    if (this.themeIdx < 0 || t < this.themeAt || b.color !== this.appearance.boundaryColor) return b.color;
+    const u = (t - this.themeAt) / 0.6;
+    if (u >= 0.5) return THEMES[this.themeIdx].wall;
+    return this.themePrev >= 0 ? THEMES[this.themePrev].wall : b.color;
+  }
+
+  /** the track; during a Free Fall the switched-off geometry fades to a ghost of itself */
+  private drawTrack(ctx: CanvasRenderingContext2D, t: number): void {
+    const a = this.appearance;
+    const glow = a.glow ? a.glowStrength : 0;
+    let fall = 1;
+    if (this.freeFallAt >= 0 && t >= this.freeFallAt) {
+      if (t < this.freeFallUntil) {
+        // fades out in 0.25 s; the last half second it flickers back
+        fall = this.freeFallUntil - t < 0.5 ? (Math.sin(t * 40) > 0 ? 0.5 : 0.15) : 1 - 0.88 * Math.min(1, (t - this.freeFallAt) / 0.25);
+      } else fall = Math.min(1, 0.12 + (t - this.freeFallUntil) / 0.4);
+    }
+    for (const b of this.world.bodies) {
+      if (b.type === 'dynamic' || b.sensor || !b.alive) continue;
+      if (b.kind === 'start-gate' && this.started) continue;
+      const switched = (b.category & WORLD_CAT) !== 0;
+      if (switched && fall < 0.999) {
+        ctx.save();
+        ctx.globalAlpha = fall;
+        this.drawFixed(ctx, b, glow, this.trackColor(b, t));
+        ctx.restore();
+      } else this.drawFixed(ctx, b, glow, this.trackColor(b, t));
+    }
+  }
+
+  private drawSpecial(ctx: CanvasRenderingContext2D, sp: Special, t: number, alpha: number): void {
+    const R = this.r * 1.5;
+    const pulse = 1 + 0.08 * Math.sin(t * 6 + sp.x);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(sp.x, sp.y);
+    if (sp.kind === 'freefall') {
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 1.5 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#10142a';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // down arrows
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      const o = ((t * 30) % 12) - 6;
+      for (const dy of [-R * 0.35, R * 0.15]) {
+        ctx.beginPath();
+        ctx.moveTo(-R * 0.45, dy + o - R * 0.2);
+        ctx.lineTo(0, dy + o + R * 0.2);
+        ctx.lineTo(R * 0.45, dy + o - R * 0.2);
+        ctx.stroke();
+      }
+    } else {
+      // a rainbow orb
+      const g = ctx.createConicGradient ? ctx.createConicGradient(t * 2, 0, 0) : null;
+      if (g) {
+        ['#ff4d5e', '#ffd23f', '#3ddc84', '#3d8bff', '#c18cff', '#ff4d5e'].forEach((c, i) => g.addColorStop(i / 5, c));
+        ctx.fillStyle = g;
+      } else ctx.fillStyle = THEMES[Math.floor(t * 2) % THEMES.length].wall;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.arc(-R * 0.3, -R * 0.3, R * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.font = 'bold 22px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+    const label = sp.kind === 'freefall' ? 'FREE FALL' : 'NEW THEME';
+    ctx.strokeText(label, 0, -R * 1.5 - 16);
+    ctx.fillStyle = sp.kind === 'freefall' ? '#ffffff' : '#ffd84d';
+    ctx.fillText(label, 0, -R * 1.5 - 16);
+    ctx.restore();
+  }
+
+  /** speech bubbles: above the ball's name tag (below the ball when that would hide under the top panel) */
+  private drawDialogs(ctx: CanvasRenderingContext2D, t: number): void {
+    const DUR = 2.6;
+    for (const d of this.dialogs) {
+      const age = t - d.t;
+      if (age < 0 || age > DUR) continue;
+      const h = this.heroes[d.hero];
+      const b = h.body;
+      const R = this.r;
+      ctx.save();
+      let fs = 30;
+      ctx.font = `bold ${fs}px Arial, sans-serif`;
+      let tw = ctx.measureText(d.text).width;
+      const maxW = this.trackW - 24;
+      if (tw + 40 > maxW) {
+        fs = Math.floor((fs * (maxW - 40)) / tw);
+        ctx.font = `bold ${fs}px Arial, sans-serif`;
+        tw = ctx.measureText(d.text).width;
+      }
+      const bw = tw + 40;
+      const bh = fs + 26;
+      const screenY = b.y - (this.camY - this.height / 2);
+      const panel = this.landscape ? 110 : 140 + this.heroes.length * 70 + 40;
+      const above = screenY - (R * 1.35 + 40 + bh) > panel;
+      const cy = above ? b.y - R * 1.35 - 40 - bh / 2 : b.y + R + 30 + bh / 2;
+      const cx = Math.max(this.x0 + bw / 2 + 4, Math.min(this.x1 - bw / 2 - 4, b.x));
+      const k = easeOutBack(Math.min(1, age / 0.22));
+      ctx.globalAlpha = Math.min(1, (DUR - age) / 0.3);
+      ctx.translate(cx, cy);
+      ctx.scale(k, k);
+      // bubble with a tail pointing at the ball
+      const tx = Math.max(-bw / 2 + 22, Math.min(bw / 2 - 22, b.x - cx));
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = h.comp.color;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.roundRect(-bw / 2, -bh / 2, bw, bh, bh / 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      if (above) {
+        ctx.moveTo(tx - 12, bh / 2 - 3);
+        ctx.lineTo(tx, bh / 2 + 18);
+        ctx.lineTo(tx + 12, bh / 2 - 3);
+      } else {
+        ctx.moveTo(tx - 12, -bh / 2 + 3);
+        ctx.lineTo(tx, -bh / 2 - 18);
+        ctx.lineTo(tx + 12, -bh / 2 + 3);
+      }
+      ctx.fill();
+      ctx.stroke();
+      // cover the stroke where the tail meets the bubble
+      ctx.fillRect(tx - 10, above ? bh / 2 - 6 : -bh / 2, 20, 6);
+      ctx.fillStyle = '#1a1033';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(d.text, 0, 2);
+      ctx.restore();
+    }
+  }
+
   protected drawForeground(ctx: CanvasRenderingContext2D): void {
     const t = this.time;
     // name tags on the balls during the course
     if (this.ceremonyStart < 0 || t < this.ceremonyStart) {
+      this.drawBookStatus(ctx, t);
       for (const h of this.heroes) {
         const b = h.body;
         ctx.font = 'bold 24px Arial, sans-serif';
@@ -1016,6 +2092,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         if (age < 0 || age > dur) continue;
         this.drawPopup(ctx, pu, age, dur);
       }
+      this.drawDialogs(ctx, t);
     }
     // screen-space panels (the template camera has no zoom: one world unit = one design pixel)
     ctx.save();
@@ -1028,6 +2105,95 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     } else if (this.ceremonyEnd < 0 || t < this.ceremonyEnd) this.drawCeremony(ctx, t);
     else this.drawCelebration(ctx, t);
     ctx.restore();
+  }
+
+  /** book effects on the course: status rings, Twins copies, book reads, steals and Valhalla blocks */
+  private drawBookStatus(ctx: CanvasRenderingContext2D, t: number): void {
+    const ring = (x: number, y: number, r: number, color: string, width: number, dash: number[] = []) => {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    };
+    for (const h of this.heroes) {
+      if (h.arrived >= 0) continue;
+      const b = h.body;
+      const R = this.r;
+      if (h.shield) ring(b.x, b.y, R * 1.6 + 2 * Math.sin(t * 5), 'rgba(255,209,102,0.95)', 5);
+      if (h.doomUntil > t) {
+        ring(b.x, b.y, R * 1.5 + 4 * Math.sin(t * 9), 'rgba(123,44,191,0.95)', 7);
+        ctx.fillStyle = 'rgba(40,0,60,0.35)';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, R * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (h.slowUntil > t) ring(b.x, b.y, R * 1.45, 'rgba(144,224,239,0.9)', 5, [8, 8]);
+      if (h.hasteUntil > t) {
+        // speed streaks behind the ball
+        const sp = Math.hypot(b.vx, b.vy) || 1;
+        ctx.strokeStyle = 'rgba(76,201,240,0.8)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        for (let k = -1; k <= 1; k++) {
+          const ox = (-b.vy / sp) * k * R * 0.6;
+          const oy = (b.vx / sp) * k * R * 0.6;
+          ctx.moveTo(b.x + ox - (b.vx / sp) * R * 1.2, b.y + oy - (b.vy / sp) * R * 1.2);
+          ctx.lineTo(b.x + ox - (b.vx / sp) * R * 3, b.y + oy - (b.vy / sp) * R * 3);
+        }
+        ctx.stroke();
+      }
+      if (this.flights.has(b)) {
+        // wings
+        const flap = Math.sin(t * 18) * 0.4;
+        ctx.fillStyle = 'rgba(240,248,255,0.95)';
+        for (const sd of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(b.x + sd * R * 0.6, b.y);
+          ctx.quadraticCurveTo(b.x + sd * R * 2.2, b.y - R * (1.6 + flap), b.x + sd * R * 2.6, b.y - R * 0.2);
+          ctx.quadraticCurveTo(b.x + sd * R * 1.6, b.y + R * 0.2, b.x + sd * R * 0.6, b.y);
+          ctx.fill();
+        }
+      }
+    }
+    // Twins copies
+    for (const c of this.clones) {
+      const b = c.body;
+      if (!b.alive) continue;
+      const col = this.heroes[c.owner].comp.color;
+      ring(b.x, b.y, this.r * 1.35, withAlpha(col, 0.8), 4, [6, 6]);
+      ctx.font = 'bold 24px Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+      const label = `${this.heroes[c.owner].comp.name} 2×`;
+      ctx.strokeText(label, b.x, b.y - this.r * 1.35 - 6);
+      ctx.fillStyle = col;
+      ctx.fillText(label, b.x, b.y - this.r * 1.35 - 6);
+    }
+    // one-off effects
+    for (const fx of this.bookFx) {
+      const age = t - fx.t;
+      const h = this.heroes[fx.hero];
+      if (fx.kind === 'read' && age >= 0 && age < 1.4) {
+        const a = Math.min(1, (1.4 - age) / 0.3);
+        ctx.save();
+        ctx.globalAlpha = a;
+        drawBookIcon(ctx, fx.book, h.body.x, h.body.y - this.r * 2.6 - age * 40, this.r * 2.2 * (1 + 0.3 * Math.max(0, 1 - age / 0.2)), 1);
+        ctx.restore();
+      } else if (fx.kind === 'steal' && fx.skill && fx.from !== undefined && age >= 0 && age < 0.9) {
+        const v = this.heroes[fx.from].body;
+        const u = easeOut(age / 0.9);
+        const x = v.x + (h.body.x - v.x) * u;
+        const y = v.y + (h.body.y - v.y) * u - Math.sin(Math.PI * u) * 120;
+        drawSkillIcon(ctx, fx.skill, x, y, this.r * 2.4, 1);
+      } else if (fx.kind === 'blocked' && age >= 0 && age < 0.9) {
+        ring(h.body.x, h.body.y, this.r * (1.6 + age * 2.5), `rgba(255,209,102,${(1 - age / 0.9).toFixed(3)})`, 8);
+      }
+    }
   }
 
   private drawPopup(ctx: CanvasRenderingContext2D, pu: Popup, age: number, dur: number): void {
@@ -1100,12 +2266,8 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       ctx.font = 'bold 26px Arial, sans-serif';
       ctx.fillStyle = '#ffd84d';
       if (this.p.mysteryPower) ctx.fillText('???', x0 + w - 18, y);
-      else ctx.fillText(String(calculate(h.inv.map((q) => q.id), this.p.startPower).final), x0 + w - 18, y);
+      else ctx.fillText(String(calculate(this.powerIds(i), this.p.startPower).final), x0 + w - 18, y);
     }
-    ctx.textAlign = 'left';
-    ctx.font = '600 22px Arial, sans-serif';
-    ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.fillText(this.p.mysteryPower ? 'MYSTERY POWER — revealed in the arena' : 'POWER', x0 + 16, y0 + n * rowH + 30);
   }
 
   /** landscape: the skills of the next fork, so viewers can predict the routes and combos */
@@ -1247,7 +2409,8 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     ctx.fillText(h.comp.name.toUpperCase(), cardX + 132, cardY + head / 2 - 24);
     ctx.font = '600 28px Arial, sans-serif';
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(`${cur.steps.length} skills · start power ${this.p.startPower}`, cardX + 134, cardY + head / 2 + 28);
+    const skillCount = cur.steps.filter((st) => st.skill.id !== FIRST_FINISH_ID).length;
+    ctx.fillText(`${skillCount} skills · start power ${this.p.startPower}`, cardX + 134, cardY + head / 2 + 28);
     // running power
     let power = this.p.startPower;
     let pulse = 0;
@@ -1296,7 +2459,8 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       ctx.font = `600 ${Math.round(22 * fz)}px Arial, sans-serif`;
       ctx.fillStyle = 'rgba(255,255,255,0.7)';
       let sub = RARITY_LABEL[st.skill.rarity];
-      if (st.activation === 'combo') sub = `COMBO with ${st.partner!.name}: ${opText(st.op)} instead of ${opText(st.skill.op)}`;
+      if (st.skill.id === FIRST_FINISH_ID) sub = 'Bonus for finishing the race first';
+      else if (st.activation === 'combo') sub = `COMBO with ${st.partner!.name}: ${opText(st.op)} instead of ${opText(st.skill.op)}`;
       else if (st.activation === 'conflict') sub = `CONFLICT with ${st.partner!.name}: ${opText(st.op)} instead of ${opText(st.skill.op)}`;
       else if (st.activation === 'warded') sub = `conflict with ${st.partner!.name} blocked by Harmony Charm`;
       if (special) {

@@ -8,12 +8,12 @@ import type { PowerQuestSimulation } from '../src/simulations/power-quest/simula
 import type { AspectRatio } from '../src/types/settings';
 
 describe('power quest skills', () => {
-  it('has 50 distinct skills in five rarities with valid combo / conflict partners', () => {
-    expect(SKILLS.length).toBe(50);
-    expect(new Set(SKILLS.map((s) => s.id)).size).toBe(50);
-    expect(new Set(SKILLS.map((s) => s.name)).size).toBe(50);
+  it('has 110 distinct skills in five rarities with valid combo / conflict partners', () => {
+    expect(SKILLS.length).toBe(110);
+    expect(new Set(SKILLS.map((s) => s.id)).size).toBe(110);
+    expect(new Set(SKILLS.map((s) => s.name)).size).toBe(110);
     const count = (r: string) => SKILLS.filter((s) => s.rarity === r).length;
-    expect(RARITIES.map(count)).toEqual([15, 12, 10, 9, 4]);
+    expect(RARITIES.map(count)).toEqual([33, 26, 22, 20, 9]);
     for (const s of SKILLS) {
       if (s.combo) expect(() => skill(s.combo!.with)).not.toThrow();
       if (s.conflict) expect(() => skill(s.conflict!.with)).not.toThrow();
@@ -92,30 +92,78 @@ describe('power quest episodes', () => {
     const { inner } = run(seed, aspect, duration);
     expect(inner.forcedArrivals).toBe(0);
     for (const h of inner.heroes) {
-      expect(h.inv.length, h.comp.name).toBeGreaterThanOrEqual(5);
-      expect(h.inv.length, h.comp.name).toBeLessThanOrEqual(8);
+      // books can move a skill (Theft) or add one (Twins)
+      expect(h.inv.length, h.comp.name).toBeGreaterThanOrEqual(3);
+      expect(h.inv.length, h.comp.name).toBeLessThanOrEqual(11);
       // one skill per fork at most
       expect(h.forks.size).toBeLessThanOrEqual(inner.forks.length);
     }
     // the ceremony recalculates exactly what was collected, in collection order
+    // (plus the first-finish bonus, applied last, for the first ball into the arena)
+    const first = [...inner.heroes.keys()].sort((a, b) => inner.heroes[a].arrived - inner.heroes[b].arrived)[0];
+    expect(inner.firstFinish).toBe(first);
     for (const c of inner.calc) {
       const h = inner.heroes[c.ci];
-      expect(c.steps.map((s) => s.skill.id)).toEqual(h.inv.map((q) => q.id));
-      expect(c.final).toBe(calculate(h.inv.map((q) => q.id), inner.p.startPower).final);
+      const ids = [...h.inv.map((q) => q.id), ...(c.ci === first ? ['first-finish'] : [])];
+      expect(c.steps.map((s) => s.skill.id)).toEqual(ids);
+      expect(c.final).toBe(calculate(ids, inner.p.startPower).final);
+      if (c.ci === first) expect(c.steps[c.steps.length - 1].after - c.steps[c.steps.length - 1].before).toBe(100);
     }
     const best = Math.max(...inner.calc.map((c) => c.final));
     for (const ci of inner.champion) expect(inner.calc.find((c) => c.ci === ci)!.final).toBe(best);
-    const champIds = inner.heroes[inner.champion[0]].inv.map((q) => q.id);
+    const champIds = inner.powerIds(inner.champion[0]);
     expect(inner.mvp?.skill.id ?? null).toBe(mvpSkill(champIds, inner.p.startPower)?.skill.id ?? null);
     // reveal timing stays readable: simple ≥ 0.8 s, important ≥ 1.5 s
     expect(inner.revealScale).toBeGreaterThanOrEqual(0.88);
     expect(inner.result()?.winner).toBeTruthy();
+    // the result is declared as the champion is revealed (no dead time before the result banner)
+    expect(Math.abs((inner.result() as { finishTime: number }).finishTime - inner.ceremonyEnd)).toBeLessThan(0.05);
+  });
+
+  it('places 3–5 different magic books, never at the last fork; books never enter the calculation', () => {
+    for (const seed of [11, 12, 21]) {
+      const { inner } = run(seed, '9:16', 125);
+      const ids = inner.bookSpots.map((b) => b.book.id);
+      expect(ids.length).toBeGreaterThanOrEqual(3);
+      expect(ids.length).toBeLessThanOrEqual(5);
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const b of inner.bookSpots) expect(b.fork).toBeLessThan(inner.forks.length - 1);
+      // no Twins copy outlives the course, and only skills (and the first-finish bonus) are calculated
+      expect(inner.clones.length).toBe(0);
+      for (const c of inner.calc) for (const st of c.steps) expect(st.skill.id).not.toMatch(/^book/);
+    }
+  });
+
+  it('varies the course; places Free Fall / theme orbs mid-stretch; keeps dialogs rare', () => {
+    const flavours = new Set<string>();
+    for (const seed of [11, 12, 21, 40]) {
+      const { inner } = run(seed, '9:16', 125);
+      flavours.add(inner.flavour);
+      expect(inner.specials.filter((q) => q.kind === 'freefall').length).toBeLessThanOrEqual(1);
+      const themes = inner.specials.filter((q) => q.kind === 'theme').length;
+      expect(themes).toBeGreaterThanOrEqual(1);
+      expect(themes).toBeLessThanOrEqual(2);
+      // between two forks, never on the course before the first fork or in the final stretch
+      for (const q of inner.specials) {
+        expect(q.y).toBeGreaterThan(inner.forks[0].bottomY);
+        expect(q.y).toBeLessThan(inner.forks[inner.forks.length - 1].topY);
+      }
+      // a free fall never leaves a ball stuck or skipping the arena
+      expect(inner.forcedArrivals).toBe(0);
+      // dialogs: at most 5, at least 6 s apart, each line kind once
+      expect(inner.dialogs.length).toBeLessThanOrEqual(5);
+      for (let i = 1; i < inner.dialogs.length; i++) expect(inner.dialogs[i].t - inner.dialogs[i - 1].t).toBeGreaterThanOrEqual(6);
+    }
+    expect(flavours.size).toBeGreaterThanOrEqual(2);
   });
 
   it('is deterministic', () => {
-    const a = run(21, '9:16', 125).inner.collections();
-    const b = run(21, '9:16', 125).inner.collections();
-    expect(a).toEqual(b);
+    const ra = run(21, '9:16', 125).inner;
+    const rb = run(21, '9:16', 125).inner;
+    expect(ra.collections()).toEqual(rb.collections());
+    expect(ra.bookLog).toEqual(rb.bookLog);
+    expect(ra.dialogs).toEqual(rb.dialogs);
+    expect([ra.freeFallAt, ra.themeIdx]).toEqual([rb.freeFallAt, rb.themeIdx]);
   });
 
   it('exports close to the requested 2–3 minute length', () => {

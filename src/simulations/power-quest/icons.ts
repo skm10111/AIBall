@@ -142,6 +142,18 @@ function glyph(ctx: CanvasRenderingContext2D, e: Element, g: number): void {
       }
       ctx.stroke();
       break;
+    case 'dark': {
+      // an eye of darkness: almond outline with a slit pupil
+      ctx.moveTo(-g, 0);
+      ctx.quadraticCurveTo(0, -g * 1.05, g, 0);
+      ctx.quadraticCurveTo(0, g * 1.05, -g, 0);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(0, 0, g * 0.18, g * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
     default:
       // tide: a drop
       ctx.moveTo(0, -g);
