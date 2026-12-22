@@ -2,7 +2,7 @@ import type { AppearanceSettings, CinemaSettings, TemplateId, TemplateParamsMap 
 import type { EntEvent, PresentState } from './presentation';
 
 export type SoundType =
-  'collision' | 'multiply' | 'escape' | 'press' | 'merge' | 'split' | 'evolve' | 'score' | 'checkpoint' | 'eliminate' | 'portal' | 'chain' | 'break' | 'win' | 'cue';
+  'collision' | 'multiply' | 'escape' | 'press' | 'merge' | 'split' | 'evolve' | 'score' | 'checkpoint' | 'eliminate' | 'portal' | 'chain' | 'break' | 'win' | 'cue' | 'type';
 export const SOUND_TYPES: readonly SoundType[] = [
   'collision',
   'multiply',
@@ -19,6 +19,7 @@ export const SOUND_TYPES: readonly SoundType[] = [
   'break',
   'win',
   'cue',
+  'type',
 ];
 
 /** Collision timbre of an object material. */

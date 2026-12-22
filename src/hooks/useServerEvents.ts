@@ -47,6 +47,7 @@ export function useServerEvents(): void {
       }
     });
     es.addEventListener('drive', () => void refreshDrive());
+    es.addEventListener('smart', () => useGenStore.getState().bumpSmart());
     es.addEventListener('notice', (e) => {
       const n = JSON.parse((e as MessageEvent).data as string) as { level: 'info' | 'warn' | 'error'; message: string };
       useJobStore.getState().notify(n.level, n.message);

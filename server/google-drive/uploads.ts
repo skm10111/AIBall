@@ -71,6 +71,26 @@ export class UploadManager {
     this.writeRegistry(r);
   }
 
+  private listeners: Array<(job: UploadJob) => void> = [];
+
+  /** called on every upload change (after the SSE broadcast) */
+  subscribe(fn: (job: UploadJob) => void): void {
+    if (!this.listeners.length) {
+      const base = this.emit;
+      this.emit = (j) => {
+        base(j);
+        for (const l of this.listeners) {
+          try {
+            l(j);
+          } catch (e) {
+            console.error('upload listener failed', e);
+          }
+        }
+      };
+    }
+    this.listeners.push(fn);
+  }
+
   list(): UploadJob[] {
     return [...this.jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
   }

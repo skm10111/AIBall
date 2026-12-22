@@ -16,6 +16,12 @@ import type { RenderRequest } from '../src/types/settings';
 import { generationStore, queueRunner } from './generation/service';
 import { generationRouter } from './generation/routes';
 import { setRenderGate } from './rendering/jobs';
+import { probe } from './ffmpeg/ffmpeg';
+import { SmartService, SMART_FOLDER } from './smart/service';
+import { SmartStore } from './smart/store';
+import { smartRouter } from './smart/routes';
+import { CharacterUniverseService } from './smart/memoryService';
+import { runEpisodeSimulation } from './smart/worker';
 
 const isProd = process.env.NODE_ENV === 'production';
 const app = express();
@@ -37,10 +43,27 @@ const genQueue = queueRunner({
 });
 setRenderGate(() => (genQueue.isRunning ? 'The Auto Studio queue is rendering. Pause it (or wait) before rendering from the Studio.' : ''));
 
-// auto-upload after a successful render
+// ---------- Smart Power Grid: episodes, history and the background render (button-driven) ----------
+const smart = new SmartService({
+  store: new SmartStore(),
+  outputDir,
+  simulate: runEpisodeSimulation,
+  startRender: (req, opts) => startRender(req, opts),
+  cancelRender,
+  probe: (file) => probe(file),
+  uploads: { start: (file, opts) => uploads.start(file, opts), get: (id) => uploads.get(id) },
+  driveConnected: isConnected,
+  notify: (event, data) => broadcast(event, data),
+});
+uploads.subscribe((job) => smart.onUpload(job));
+// the character universe (memories, promises, arcs, relationships, jokes): same store, same change events
+const universe = new CharacterUniverseService(smart.store, () => broadcast('smart', { at: Date.now() }));
+
+// auto-upload after a successful render (never Smart Power Grid episodes: those upload on request only)
 onRenderComplete((job) => {
   const cfg = loadConfig();
   if (!cfg.autoUpload) return;
+  if (path.basename(path.dirname(job.filePath)) === SMART_FOLDER) return;
   if (!isConnected()) {
     broadcast('notice', { level: 'warn', message: 'Auto-upload skipped: Google Drive is not connected.' });
     return;
@@ -63,6 +86,8 @@ app.use((req, res, next) => {
 });
 
 const api = express.Router();
+// a character-universe import (whole race history + memories) may be large; everything else stays small
+api.use('/smart/universe/import', express.json({ limit: '100mb' }));
 api.use(express.json({ limit: '2mb' }));
 
 const wrap =
@@ -270,6 +295,7 @@ api.post('/drive/upload/:id/cancel', (req, res) => {
 });
 
 api.use('/gen', generationRouter(genStore, genQueue));
+api.use('/smart', smartRouter(smart, universe));
 
 api.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   void _next;

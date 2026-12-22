@@ -2,6 +2,7 @@
  * Parameters of the V2 templates (rigid-body engine). Every interface extends V2CommonParams, which keeps
  * the field names of the V1 CommonParams so the shared settings UI works for every template.
  */
+import type { SmartEpisodeSpec } from '../smart/types';
 
 export type ObjectKind =
   'circle' | 'square' | 'triangle' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'diamond' | 'crystal' | 'capsule' | 'ring' | 'fruit' | 'planet' | 'bubble' | 'candy' | 'emoji';
@@ -269,4 +270,12 @@ export interface PowerQuestParams extends V2CommonParams {
   courseStyle: 'mixed' | 'ramps' | 'pegs';
   /** order of the final calculation: by colour (Red, Blue, Green) or by arrival */
   calcOrder: 'colour' | 'arrival';
+  /** pre-race scene before the countdown: where it plays ('none' = no scene) */
+  sceneLocation: 'none' | 'office' | 'waiting-room' | 'starting-line';
+  /** optional sign shown in the scene (empty = the location's own name) */
+  sceneTitle: string;
+  /** the scene script, one line per entry: `Rex: You are all going down.` (a line without a name is a message note) */
+  sceneLines: string;
+  /** Smart Power Grid episode (story, ending): set only by the Smart dashboard; drawing only, never the physics */
+  smart?: SmartEpisodeSpec;
 }

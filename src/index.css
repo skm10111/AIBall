@@ -26,3 +26,15 @@ input[type='number']::-webkit-inner-spin-button {
 :fullscreen {
   background: #000;
 }
+
+/* form field used by the Smart Power Grid dashboard */
+@layer components {
+  .input {
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(0, 0, 0, 0.3);
+    padding: 4px 8px;
+    font-size: 14px;
+    color: #f4f4f5;
+  }
+}

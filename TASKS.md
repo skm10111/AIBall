@@ -221,3 +221,177 @@ this project; the user chose to build it to the revised spec.
 - A pacing assist (gravity scale / drag outside a ±220 px band) keeps the course on time; it is not visible as such but does change ball speeds.
 - Skill icons are vector glyphs per element (10 glyphs) with rarity rings and an operation tag; skills of the same element share a glyph and are told apart by name.
 - Audio uses the existing synthesized sound set (rarity-specific choices and pitches), not new sound design; it was not listened to.
+
+## Check (2026-12-18)
+
+- Samples: `output/power-quest_2026-12-18_024`–`028` (3 portrait, 2 landscape; 4 × 124.95 s, 1 × 179.95 s; 60 fps, H.264 + AAC 48 kHz). All passed preflight with 0 forced arrivals.
+- tsc -b clean · eslint clean · build OK · vitest 388/389 in the full run (it ran alongside the renders). The one failure was the 3000-ball real-time performance test (12.5 s); run on its own it passes 4/4.
+- Known: in portrait, the NEW LEADER banner briefly covers 1–2 ceremony rows on the calculation card.
+
+# V2.4 — Power Quest characters and pre-race scene (2026-12-21)
+
+- [x] Cast: Rex (Germany), Carlos (Mexico), Robin (USA), Joye (Italy) with names, colours, personalities and countries
+- [x] Vector faces and costumes on the balls (race, inventory, leaderboard, calculation card, champion), moods, talking mouth, blinking
+- [x] Country flags on the name tags (Germany, Mexico, USA, Italy)
+- [x] 4 balls by default; Joye sits out of 3-ball races
+- [x] Per-character dialogue for 23 race situations (start, pickups, curses, every book, Free Fall, themes, behind / ahead / bunched, first finish); 6–9 lines per video, ≥ 3.5 s apart
+- [x] Pre-race scene: Office / Waiting room / Starting line, optional sign, script of up to 8 lines (≤ 20 s) — only the speaker on screen (steps in, shot switches sides per speaker), bubble typed out with a keystroke per letter, `Note:` lines on a pinned message note; painted locations with depth of field, vignette, push-in and ambient light (no name tags or cards, after review)
+- [x] Scene time comes out of the race (video keeps its length); typing sounds only in the scene
+- [x] Multiline text fields in the settings panel
+- [x] Books are single use: the first ball takes the book and it disappears
+- [x] Late catch-up: from 4 s before the course should end, balls still on it get gradually more gravity (24/24 seeds pass preflight)
+- [x] Typing sound rebuilt (click + key thock + metallic ring, one per letter, louder): the first version was measured at about −34 dB mean in the scene and was hard to hear
+- [x] Docs: README cast, dialogue, scene, books / Free Fall / themes (from the 2026-12-19 commit)
+- [x] Tests: cast and default count, dialogue rules, scene parsing, scene before the countdown, typing sounds only in the scene, length kept
+
+## Not done / limitations
+
+- The auto planner does not write scene scripts: a scene appears only when a script is typed in.
+- At the race ball size (radius 20) costumes are small; they are large in the scene, panels and champion screen.
+- Some seeds end up to ~8 s short of the requested length (balls reach the arena early and the reveal only stretches so far); this happened before the cast too, with 3 or 4 balls.
+- The scene is played by the countdown wrapper: with the countdown switched off, no scene plays, but the race is still shortened by its length.
+- Lines are written in English with a few Spanish / Italian / German words; personalities are played for fun, not mockery.
+
+# V2.5 — Power Quest book dialogue system (2026-12-21)
+
+- [x] Cast updated: Rex → USA (overconfident, sarcastic; cap and cocky grin), Robin → Germany (logical, brutally honest; alpine hat, round glasses, deadpan); Carlos and Joye personalities rewritten
+- [x] Central content file `power-quest/dialogue-data.ts`: every supplied conversation for the 10 books word for word (Twins, Theft pairs, Wings, Doom pairs, Valhalla + Rex→Joye block, Fortune, Haste, Time, Swap pairs + boost lines, Chaos), generic reader / victim / shield lines, race chatter rewritten for the new personalities
+- [x] Manager `power-quest/dialogue.ts`: selection (exact pair → reader's conversation → reader + real victim / shield holder; only racing characters), one conversation at a time, line timing, priorities with interrupts, short queue with expiry, recent-history repeat prevention, stop at the calculation (finish line kept)
+- [x] Simulation: books report an event (book, reader, target, done / blocked / no effect / boost, shield holders) after the effect is applied; no line text in the book or physics code; old per-book lines removed
+- [x] One bubble at a time; off-screen speaker pinned to the screen edge with a portrait
+- [x] Tests: selection for all 10 books × 4 readers, all attacker/victim pairs, blocked attacks (no victim lines), boost, no-effect, missing characters, repeat prevention, manager queue/interrupt/close, no overlapping lines in real races, every book read checked against its conversation, and the race identical with dialogue switched off
+
+## Fix: balls slowing down / stopping on the track
+
+- [x] Cause 1, the pacing brake: ahead of schedule, gravity dropped to 0.45× with drag up to 1.6, so balls crawled (5–10 s at a time; all four at once after a Free Fall). Now: gravity ≥ 0.55×, no extra drag, and a speed limit that never goes below 300 px/s
+- [x] Cause 2, balls resting on a ledge or paddle: the anti-stuck nudge now acts after 1.3 s when the ball is really stopped (< 60 px/s), 2.4 s otherwise
+- [x] Time the course no longer uses goes to the calculation: step reveals may now slow to 1.25× (was 1.11×), headers to 1.9× (was 1.5×)
+- [x] Measured over 48 seeds: longest crawl 10.4 s → 1.8 s, total crawl time 962 s → 250 s, forced arrivals 5 → 1, worst video shortfall 2.8 s → 1.3 s
+- [x] Test: no ball below 90 px/s for 2.5 s outside Doom / Time on 4 seeds, video length kept
+- Known: seed 695 (slow zigzag course, whole field behind) still forces one arrival, as it did before (2 then)
+
+## Pre-race scene: up to 20 lines
+
+- [x] Script cap 8 → 20 lines, scene cap 20 → 60 s
+- [x] The race keeps room: the scene may take the course down to 4 forks × 12 s; a 150 s video fits a full 20-line script (about 60 s), 125 s fits about 11 lines, the rest is left out
+- [x] Fewer forks (skills) when a long scene needs the time (never below 4); without a script the skill target is unchanged
+- [x] Auto Studio: a Power Quest concept with a script gets a 150–170 s video
+- [x] Settings help text says how many lines fit
+- [x] Tests: 20 lines at 150 s, fewer at 125 s, course of ≥ 12 s per fork, unchanged forks without a script
+- Measured (24 seeds, full script): 150 s → 1 forced arrival, 125 s → 1; the same seeds with no scene give 1 and 2, so the scene does not make this worse. Late arrivals on slow courses are an older, separate issue (starting the end-of-race boost earlier did not help)
+- A short course can still end early on some seeds (worst: 6.3 s short at 125 s with a scene)
+
+## Not done / limitations
+
+- Lines from the supplied conversations that mention another character (e.g. Robin answering Rex's Twins) are only used when that character races; in 3-ball races (no Joye) some readers speak alone.
+- A book read while a higher-priority conversation plays waits at most 1.5 s and is then dropped, so in busy moments a book can pass without dialogue.
+- The book effects, odds, physics and balancing were not changed for this task. Single-use books and the late catch-up are from the earlier V2.4 request.
+
+# V2.6 — Power Quest: Smart Power Grid and storytelling engine (2026-12-22)
+
+- [x] Separate dashboard (tab "Smart Power Grid"). The manual Power Quest template is unchanged; no live preview.
+- [x] History overview:
+  - episode count and previous winner;
+  - physical finish order next to the power ranking;
+  - per-character wins, streaks, podiums, average and best power;
+  - highest power, last 5 results, milestones;
+  - the pending cliffhanger (editable).
+- [x] Smart / Manual story mode, optional story type, Generate Episode Script.
+- [x] Script editor:
+  - per line: speaker, text, emotion, movement, sound, duration;
+  - reorder, add or remove lines, regenerate one line, regenerate all, hook card, switch mode, approve;
+  - total length shown against the 10–15 s target.
+- [x] Editable persistent profiles for all four characters (family, pets and birthdays are fictional). Relatives and pets can be switched off, and are then never mentioned.
+- [x] Persistent race history (`data/smart/universe.json`, atomic writes). Records keep the finish order and the power ranking separately; the power ranking decides the winner. History is never deleted with a video.
+- [x] Story engine:
+  - priority tiers with configurable weights;
+  - 26 categories plus manual; no repeated category;
+  - personal events with a cooldown, birthdays from the profiles, scheduled events in the settings.
+- [x] Dialogue library:
+  - the 160 supplied lines;
+  - openers for every category, responses, closers, victory and reaction lines;
+  - signature catchphrase nods per character (Joye "How you doin'?", Rex American films, Robin German thinkers and composers, Carlos Mexican TV comedy).
+- [x] Variables are resolved from the profiles. A line with a missing variable is never used, and approval rejects leftover `{variables}`.
+- [x] Anti-repetition:
+  - 20-episode exact-line window, 5-episode opening shape;
+  - event and cliffhanger cooldowns, similarity check;
+  - weighted selection and graceful relaxation.
+- [x] Video:
+  - opening on a character from frame one, plus a hook card;
+  - race with in-race chatter;
+  - four-character simultaneous calculation (temporary leaders, one official reveal);
+  - victory, reaction and Next Episode cliffhanger.
+- [x] Cliffhangers:
+  - built from the updated stats and verified, editable, regenerable;
+  - pending → reserved → consumed or cancelled;
+  - consumed only after a validated render and commit, never twice.
+- [x] Three title suggestions (winner not revealed), a description and hashtags; never published automatically.
+- [x] Result frozen after the simulation. Editing the ending never re-runs the race; Regenerate Race needs confirmation.
+- [x] Background render with stage, %, elapsed, ETA, cancel and deterministic retry, then validation (ffprobe codecs + length). A failure commits nothing.
+- [x] Completed panel: player (no autoplay), details, download, open folder, copy title and description, Drive upload on request with progress, link, error, retry and duplicate prevention, Generate Next Episode.
+- [x] Output in `output/smart-power-grid/power-quest-smart-NNNNNN-YYYY-MM-DD-HHMMSS.mp4`; keep 5 (configurable). Only the oldest Smart video file is deleted, with a warning when that video is not on Drive.
+- [x] Tests (`tests/smart-power-grid.test.ts`, 19):
+  - library, statistics and ties;
+  - finish order vs power ranking;
+  - empty history and 40-episode runs;
+  - birthday, cliffhanger continuation, regenerate one line, verified streak claims;
+  - simultaneous calculation = `calculate()`, different skill counts;
+  - deterministic race, texts not affecting physics;
+  - end-to-end workflow, single commit, failed render;
+  - retention of 5 with history surviving a restart;
+  - Drive success, failure and retry; manual editing.
+- [x] Visual check of a real render (720p30 test in the scratchpad):
+  - opening, hook card, race, 2×2 arena, victory, reaction, cliffhanger;
+  - fixed: first frame was empty; long cliffhanger text was clipped.
+
+## Not done / limitations
+
+- New forms and accessories gained in stories are recorded on the profile and in the history, but the drawn costume does not change.
+- With a pending cliffhanger in almost every episode, personal and comedy stories are rare (by design of the priority). Raise their weights in Smart settings for more.
+- Signature lines are short nods to well-known catchphrases, not quotes from scripts.
+- A hand-written cliffhanger is not checked against the statistics; the editor says so.
+- The aspect is a Smart setting (default 9:16). Only 9:16 was checked visually.
+- The full API path was run on a test server with a scratch data and output folder: generate, approve, simulate, approve, a real 1080p60 render, validation, commit, the pending cliffhanger reserved by the next episode. The dashboard UI itself was type-checked and built, but not clicked through in a browser.
+
+# V2.7 — Character memory and relationship engine (2026-12-22)
+
+- [x] Memory types, categories, statuses; promises, arcs, relationships, running jokes, events, audience notes, settings
+- [x] Persistence in `universe.json` v2 with v1 backup and migration; export and import with a backup
+- [x] Proposals at simulate, review in the ending step, apply only at a validated commit (idempotent)
+- [x] Memory-aware story selection, openings, reactions, cliffhangers; relationship-weighted responders
+- [x] Continuity validation at script and ending approval
+- [x] Character Universe UI: memories, promises, arcs, relationships, jokes, events, audience, data
+- [x] Profile editor: fears, habits, emotional behaviour; Forms removed; birthdays blank by default
+- [x] Tests: `tests/character-memory.test.ts` (25)
+
+## Not done / limitations
+
+- The UI was type-checked and built but not clicked through in a browser.
+- Relationship influence is probabilistic; memory dialogue comes from a finite offline line library.
+- Audience notes are entered by hand only.
+- Accessories gained in stories are recorded but not drawn.
+
+
+# V2.8 — Smart Power Grid V2: physics, arena, ending, story (2026-12-22)
+
+- [x] Root cause of stop-then-uphill found; anti-stuck rule fixed (downhill tangent); probe + debug overlay; `scripts/physics-check.ts`
+- [x] Opening: fast short lines, listener, larger characters, episode badge, no generic openers, no repeated phrases
+- [x] Race: phone-sized board (power vs track position); two-character exchanges on real events (Smart only)
+- [x] Arena: fixed 2×2, big exact power, step chip with real delta, combo/conflict/legendary, leader banner, gap bar
+- [x] Ending: big winner, history-true victory lines, side-by-side reactions, short cliffhanger with episode number
+- [x] Exposure balancing over the last 10 episodes
+- [x] Cleared the first episode (backup in `data/smart/reset-backup-2026-12-22T09-43-34-624Z/`)
+- [x] Tests: `tests/physics-motion.test.ts` (11), `tests/smart-v2.test.ts` (14)
+
+## Not done / limitations
+
+- 0.5 px seam lip at butt joints of track pieces (from `wall()` length padding) left as is: costs ~5 px/s, 0 reversals in 100 races.
+- The UI was type-checked and built but not clicked through in a browser.
+- Exchanges and victory lines come from a finite offline line library.
+
+# V2.9 — End card, page layout, episode reset (2026-12-22)
+
+- [x] End card: "WHAT HAPPENS NEXT?" + pulsing FOLLOW button ("for the next race!"); no episode number
+- [x] Smart page: header with stepper, tabs, season standings with character art, episode cards, fixed profile editor layout
+- [x] Episode reset: everything, or keep 1…N; preview + typed confirmation; backup + moved videos; exact via per-commit snapshots
+- [x] Tests: 4 reset tests in `tests/smart-power-grid.test.ts`

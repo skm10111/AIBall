@@ -167,7 +167,8 @@ export function resolveCinema(settings: Pick<TemplateSettings, 'cinema'> | null 
   out.closeSensitivity = clamp(out.closeSensitivity, 0.5, 2);
   out.announceGap = clamp(out.announceGap, 1, 10);
   out.ballScale = clamp(out.ballScale, 1, 1.5);
-  out.celebrationSeconds = clamp(out.celebrationSeconds, 1, 5);
+  // up to 10 s: Smart Power Grid episodes end with victory, reaction and cliffhanger (the settings UI offers 1–5)
+  out.celebrationSeconds = clamp(out.celebrationSeconds, 1, 10);
   return out;
 }
 

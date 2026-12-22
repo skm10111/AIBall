@@ -16,6 +16,6 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["node"]
   },
-  "include": ["server", "tests", "scripts", "vite.config.ts", "vitest.config.ts", "src/engine", "src/simulations", "src/settings", "src/types", "src/utils"],
+  "include": ["server", "tests", "scripts", "vite.config.ts", "vitest.config.ts", "src/engine", "src/simulations", "src/settings", "src/types", "src/utils", "src/smart"],
   "exclude": ["src/engine/audio/liveAudio.ts"]
 }

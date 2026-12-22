@@ -51,7 +51,10 @@ export function recordSimulation(sim: Simulation, duration: number, opts: Record
   const first = sim.presentState?.() ?? null;
   const competitors = (first?.competitors ?? []).map((c) => ({ name: c.name, color: c.color }));
   const counterLabel = sim.stats().counterLabel;
-  const radii = (first?.competitors ?? []).map((c) => c.r).filter((r) => r > 0).sort((a, b) => a - b);
+  const radii = (first?.competitors ?? [])
+    .map((c) => c.r)
+    .filter((r) => r > 0)
+    .sort((a, b) => a - b);
   const racerR = radii.length ? radii[Math.floor(radii.length / 2)] : 0;
   const capture = () => {
     const st = sim.presentState?.() ?? null;
@@ -76,7 +79,7 @@ export function recordSimulation(sim: Simulation, duration: number, opts: Record
     sim.step();
     opts.onStep?.(sim);
     for (const e of sim.drainSoundEvents()) {
-      if (e.type === 'collision' || e.type === 'cue') continue;
+      if (e.type === 'collision' || e.type === 'cue' || e.type === 'type') continue;
       if (e.time - lastHappening >= 0.25) {
         happenings.push(e.time);
         lastHappening = e.time;

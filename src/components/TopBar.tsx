@@ -13,6 +13,7 @@ const TABS: Array<[View, string]> = [
   ['auto', 'Auto Studio'],
   ['calendar', 'Calendar'],
   ['history', 'History'],
+  ['smart', 'Smart Power Grid'],
   ['settings', 'Settings'],
 ];
 

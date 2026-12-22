@@ -3,18 +3,7 @@ import type { MechanicId, ObjectiveId } from '../engine/mechanics/registry';
 import type { AppearanceSettings, Difficulty, ObjectKind, TemplateId, TemplateParamsMap } from '../types/settings';
 import type { Rng } from '../utils/random';
 
-export type TemplateCategory =
-  | 'multiplication'
-  | 'race'
-  | 'escape'
-  | 'merge'
-  | 'competition'
-  | 'destruction'
-  | 'forces'
-  | 'survival'
-  | 'puzzle'
-  | 'transformation'
-  | 'chain';
+export type TemplateCategory = 'multiplication' | 'race' | 'escape' | 'merge' | 'competition' | 'destruction' | 'forces' | 'survival' | 'puzzle' | 'transformation' | 'chain';
 
 export const CATEGORY_NAMES: Record<TemplateCategory, string> = {
   multiplication: 'Multiplication',
@@ -121,11 +110,37 @@ export function num(key: string, label: string, min: number, max: number, step: 
 }
 
 export function sel(key: string, label: string, options: Array<[string | number, string]>, o: FieldOpts = {}): FieldDef {
-  return { key, label, group: 'params', section: o.section ?? 'template', type: 'select', options: options.map(([value, l]) => ({ value, label: l })), restart: o.restart, help: o.help, showIf: o.showIf };
+  return {
+    key,
+    label,
+    group: 'params',
+    section: o.section ?? 'template',
+    type: 'select',
+    options: options.map(([value, l]) => ({ value, label: l })),
+    restart: o.restart,
+    help: o.help,
+    showIf: o.showIf,
+  };
 }
 
 export function tog(key: string, label: string, o: FieldOpts = {}): FieldDef {
   return { key, label, group: 'params', section: o.section ?? 'template', type: 'toggle', restart: o.restart, help: o.help, showIf: o.showIf };
+}
+
+/** a free text field (multiline: a text area, one entry per line) */
+export function txt(key: string, label: string, o: FieldOpts & { placeholder?: string; multiline?: boolean } = {}): FieldDef {
+  return {
+    key,
+    label,
+    group: 'params',
+    section: o.section ?? 'template',
+    type: 'text',
+    placeholder: o.placeholder,
+    multiline: o.multiline,
+    restart: o.restart,
+    help: o.help,
+    showIf: o.showIf,
+  };
 }
 
 export const ARENA_OPTIONS: Array<[string, string]> = [

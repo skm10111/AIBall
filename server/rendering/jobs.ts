@@ -53,8 +53,11 @@ function emit(): void {
   if (current) broadcast('render', current);
 }
 
-/** Starts a render. Only one render runs at a time (they are CPU-bound). */
-export function startRender(req: RenderRequest): RenderJob {
+/**
+ * Starts a render. Only one render runs at a time (they are CPU-bound). `filePath` overrides the default output file
+ * (Smart Power Grid writes into its own folder); `onEnd` is called once the job is done, failed or cancelled.
+ */
+export function startRender(req: RenderRequest, opts: { filePath?: string; onEnd?: (job: RenderJob) => void } = {}): RenderJob {
   if (current && ['rendering', 'audio', 'muxing'].includes(current.status)) {
     throw new Error('A video is already rendering. Cancel it or wait for it to finish.');
   }
@@ -62,8 +65,9 @@ export function startRender(req: RenderRequest): RenderJob {
   if (blocked) throw new Error(blocked);
   validateRequest(req);
   const dir = outputDir();
-  const fileName = nextFileName(dir, req.template);
-  const filePath = path.join(dir, fileName);
+  const filePath = opts.filePath ?? path.join(dir, nextFileName(dir, req.template));
+  const fileName = path.basename(filePath);
+  if (opts.filePath) fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const job: RenderJob = {
     id: crypto.randomBytes(6).toString('hex'),
     template: req.template,
@@ -117,6 +121,11 @@ export function startRender(req: RenderRequest): RenderJob {
       job.finishedAt = Date.now();
       job.elapsedSec = (job.finishedAt - job.startedAt) / 1000;
       emit();
+      try {
+        opts.onEnd?.(job);
+      } catch (err) {
+        console.error('render end handler failed', err);
+      }
       for (const l of listeners) {
         try {
           l(job);
@@ -136,6 +145,11 @@ export function startRender(req: RenderRequest): RenderJob {
         console.error('Render failed:', e);
       }
       emit();
+      try {
+        opts.onEnd?.(job);
+      } catch (err) {
+        console.error('render end handler failed', err);
+      }
     });
 
   return job;

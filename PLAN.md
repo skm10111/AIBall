@@ -324,3 +324,66 @@ Risks: identical routes (and so identical skills) are possible, more in landscap
 preflight rejects concepts where every ball collected the same skills, and ties are shown as ties. The
 pacing assist is visible only as balls being a little faster or slower; it never moves a ball, except the
 arrival fallback, which the preflight rejects.
+
+## V2.4 Power Quest characters and pre-race scene (2026-12-21)
+
+Power Quest becomes the main template, so its balls become a cast.
+
+- **Cast** (`power-quest/characters.ts`): Rex (red, Germany, a little rude), Carlos (blue, Mexico, tacos and
+  fiestas), Robin (green, USA, loud extrovert), Joye (yellow, Italy, smooth playboy). Faces and costumes are
+  vector drawings on top of the physics ball, always upright, with moods (normal, happy, angry, shock, smug) and
+  a talking mouth. Flags are drawn in code. 4 balls is now the default (and 4 of 6 randomised concepts).
+- **Dialogue**: each character has lines for 23 situations; the simulation picks one when the situation
+  happens (dice roll per call, seeded, so it is deterministic). A budget of 6–9 per video, ≥ 3.5 s apart,
+  one per character and situation, at most two per situation, none during the calculation.
+- **Pre-race scene** (`power-quest/scene.ts`): the template exposes a `prelude` (seconds, draw, sounds); the
+  countdown wrapper (`CountdownIntro`) plays it before the pick-one countdown with the race frozen, and shifts
+  all race times by prelude + countdown. The race is shortened by the scene length so the video keeps its
+  requested length. The script is a template text field (multiline text fields are new in the settings UI).
+  New sound type `type` (typewriter click), only emitted by the scene; it is not counted as an action.
+- **Scene length (V2.5)**: up to 20 lines / 60 s. `sceneRoom` = time left after the celebration, the calculation for 4 forks and 4 × COURSE_PER_FORK (12 s); `parseScene` stops there. The fork count (`forkCount`) is then the skill target, lowered (to at least 4) while the course would get less than 12 s per fork. `durationFor` asks the planner for ≥ 150 s when a script is set.
+- **Kept**: ball radius 20. At 23 the costumes read better, but 2 of 24 seeds got a 12–13 s dead stretch.
+
+## V2.5 Power Quest book dialogue system (2026-12-21)
+
+- **Content** (`power-quest/dialogue-data.ts`): conversations `{id, trigger, book, actor, target, lines[{who, text, dur?}]}` with triggers `book`, `book-swap-boost`, `book-blocked`; plus generic reader lines, victim reactions (Theft, Doom, Swap), shield-holder lines and chatter per situation. Priorities: finish 100 > attack/block 80 > activation 60 > position 40 > chatter 20.
+- **Selection** (`bookConversation`): no effect → nothing. Blocked → exact block exchange, else reader + shield holder. Boost → boost lines. Targeted → exact pair, else reader + that victim's reaction (no victim → nothing). Others → the reader's conversation if every speaker races (and, for Time/Chaos, nobody in it was shielded), else the reader alone (+ shield holder). Recently used ids fall back to a variation, then silence.
+- **Playback** (`DialogueManager`): lines scheduled on the race clock at submit time (deterministic); a higher priority truncates the current line and drops the rest; equal/lower waits up to 1.5 s (books) or not at all (chatter); `close()` at the calculation clears the queue and cuts everything but finish-line talk. One manager per simulation, so nothing carries into another race.
+- **Integration**: `readBook` records shield holders in `blocked()` and calls `sayBook` once, after the effect. Dialogue uses its own seeded RNG and never touches bodies; a test runs a race with dialogue disabled and checks identical paths, books and results.
+
+## V2.6 Smart Power Grid (2026-12-22)
+
+- **Not a new template id.** A new id would affect the Auto Studio planner, preflight sweeps, the sidebar and the template-count tests. Instead:
+  - a separate dashboard view, `smart`;
+  - `SmartPowerGridSimulation extends PowerQuestSimulation`, chosen by the registry when `params.smart` (a `SmartEpisodeSpec`) is set.
+
+  Manual Power Quest is unchanged. The base class only gained protected hooks (`timelineSeconds`, `calcBudget`, `makePrelude`, `planCeremony`, `scheduleCues`, `drawCeremony`, `drawCelebration`) that return the old values.
+- **The opening is frozen with the race.** The prelude length shapes the course timeline, so the script is approved before the simulation and changing it means Regenerate Race. Ending texts are only drawn, never fed to physics (tested: other ending texts give the same fingerprint).
+- **Simultaneous calculation** (`smart-power-grid/calc.ts`): slot k applies every character's k-th `calculate()` step. A slot lasts 1.7 s if any of its steps is important, 0.9 s otherwise, scaled to fit 10–15 s. The shared rank reveal comes after the last slot, so the arena scores equal Power Quest's scores by construction.
+- **Ending** (8.4 s celebration): victory, then reaction, then cliffhanger. `resolveCinema` now allows up to 10 s (the UI still offers 1–5). The Smart timeline subtracts the slow-motion allowance so the ending is never cut by the export length.
+- **Story engine** (`src/smart/engine`):
+  - candidates come from the history, the pending cliffhanger, the profiles and the date;
+  - they are picked weighted by tier (weight^1.5, split across a tier's candidates), never repeating the previous category;
+  - the dialogue picker enforces the repeat, opening-shape, similarity and event windows; relaxation is strict-first across related pools;
+  - the cliffhanger is built from the stats after the episode and verified by `verifyCliffhanger`.
+- **Persistence**: `data/smart/universe.json` and `draft.json` via `FileLock` + `writeJsonAtomic`.
+  - The commit is idempotent by draft id.
+  - Cliffhanger lifecycle: pending → reserved (by a draft) → consumed (at commit) or cancelled (superseded). A failure, discard or regenerate releases the reservation back to pending.
+- **Render** reuses the single render job (`startRender` gained `filePath` / `onEnd`). Smart files skip auto-upload. Drive uploads use the shared `UploadManager` (new `subscribe`).
+
+## V2.7 Character memory and relationship engine (2026-12-22)
+
+- **Separate layer, same file.** `Universe.memory` (`MemoryState`) sits beside the race history in `universe.json`; `UNIVERSE_VERSION` 2. Migration backs up v1 and clears only the old untouched default birthdays.
+- **Pure logic in `src/smart/memory`** (types, defaults, lines, relationships, promises, arcs, select, validate, propose), shared by server and tests; `server/smart/memoryService.ts` handles manual management.
+- **Proposals, not writes.** `proposeMemories` runs at simulate and regenerate-ending and is stored on the draft. `applyEpisodeMemory` runs inside the commit's `store.update`, so memory and history change together or not at all. Ids derive from the draft, which makes a retry idempotent.
+- **Story selection**: new tiers (promise 85, arc 70, memory 20, relationship 16, joke 12). One main candidate; a forced pick (`memory.next`) wins outright; an optional supporting promise of the same character. Audience notes multiply a candidate's weight by 1.5.
+- **Transformations retired**: no new-form or transformation stories; the profile fields remain only for old data.
+
+
+## V2.8 Smart Power Grid V2 (2026-12-22)
+
+- **Physics root cause, fixed at source.** In `PowerQuestSimulation.beforeStep`, the anti-stuck nudge measured progress only by `y`, and the pacing assist slows leaders (gravityScale < 1). A crawling leader was flagged as stuck and pushed up and toward the middle, which went uphill on slopes. `support(b)` now averages the static contact normals. On a slope the nudge follows the downhill tangent, and rolling along the slope counts as progress. Shared with manual Power Quest.
+- **Probe, not a hidden force.** `physicsProbe.ts` classifies reversals; `scripts/physics-check.ts` is the regression gate (100 races: 0 unexplained, 0 anti-stuck reversals).
+- **Smart-only presentation** through protected hooks: `raceExchange` / `overtakeTalk` (two-character exchanges), `drawInventory` (race board). Manual Power Quest keeps its defaults.
+- **Arena state is pure** (`arenaState`, `shareRanks`, `gapLine` in `calc.ts`) and settles exactly on `calculate()`.
+- **Story**: `victorySlots` / `runnerUp` derive the slots from stats before and after; `claimsHold` / `sharesPhrase` filters are never relaxed; `exposure.ts` scales candidate weights. Extra library pools continue their slot's id numbering, so saved usage stays valid.

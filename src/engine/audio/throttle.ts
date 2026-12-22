@@ -22,6 +22,7 @@ export const MIN_INTERVAL: Record<SoundType, number> = {
   break: 0.05,
   win: 1,
   cue: 0.05,
+  type: 0.028,
 };
 /** Max events of a type inside a 250 ms window. */
 export const MAX_PER_WINDOW: Record<SoundType, number> = {
@@ -40,6 +41,7 @@ export const MAX_PER_WINDOW: Record<SoundType, number> = {
   break: 4,
   win: 1,
   cue: 4,
+  type: 9,
 };
 const WINDOW = 0.25;
 
@@ -92,6 +94,7 @@ export function soundEnabled(ev: SoundEvent, a: SoundToggles): boolean {
     case 'eliminate':
     case 'portal':
     case 'cue':
+    case 'type':
       return a.gameSounds !== false;
     case 'win':
       return a.celebrationSounds !== false;

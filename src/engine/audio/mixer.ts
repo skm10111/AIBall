@@ -16,7 +16,7 @@ export function eventGain(ev: SoundEvent, a: AudioSettings): number {
 
 /** Stereo position −1 … 1 of an event: bounces spread across the field, show cues stay centred. */
 export function eventPan(ev: SoundEvent): number {
-  if (ev.type === 'cue' || ev.type === 'win' || ev.type === 'checkpoint') return 0;
+  if (ev.type === 'cue' || ev.type === 'win' || ev.type === 'checkpoint' || ev.type === 'type') return 0;
   const x = (Math.abs(ev.variant) * 0.6180339887 + (ev.type === 'collision' ? 0 : 0.37)) % 1;
   return (x * 2 - 1) * (ev.type === 'collision' ? 0.55 : 0.3);
 }

@@ -25,6 +25,7 @@ import { BallSurvivalSimulation } from './ball-survival/simulation';
 import { BlackHoleSimulation } from './black-hole/simulation';
 import { GravitySwitchSimulation } from './gravity-switch/simulation';
 import { PowerQuestSimulation } from './power-quest/simulation';
+import { SmartPowerGridSimulation } from './smart-power-grid/simulation';
 
 export function simConfig(settings: TemplateSettings, aspect: ExportSettings['aspect'], duration?: number): SimConfig {
   return { params: settings.params, appearance: settings.appearance, world: worldSize(aspect), duration, cinema: resolveCinema(settings) };
@@ -54,7 +55,9 @@ const FACTORIES: Record<TemplateId, Factory> = {
   'ball-survival': (c) => new BallSurvivalSimulation(c as SimConfig<'ball-survival'>),
   'black-hole': (c) => new BlackHoleSimulation(c as SimConfig<'black-hole'>),
   'gravity-switch': (c) => new GravitySwitchSimulation(c as SimConfig<'gravity-switch'>),
-  'power-quest': (c) => new PowerQuestSimulation(c as SimConfig<'power-quest'>),
+  // a Smart Power Grid episode is a Power Quest race with the episode presentation (same physics and result)
+  'power-quest': (c) =>
+    (c as SimConfig<'power-quest'>).params.smart ? new SmartPowerGridSimulation(c as SimConfig<'power-quest'>) : new PowerQuestSimulation(c as SimConfig<'power-quest'>),
 };
 
 /** Factory used by the preview worker, the server renderer and the preflight, so all run identical code. */

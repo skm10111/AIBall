@@ -106,8 +106,20 @@ export function SettingField({
     case 'text':
       return (
         <label className="block">
-          <div className="mb-1">{label}</div>
-          <input className={`${inputCls} w-full`} value={String(value ?? '')} placeholder={field.placeholder} onChange={(e) => onChange(e.target.value)} />
+          <div className="mb-1" title={field.help}>
+            {label}
+          </div>
+          {field.multiline ? (
+            <textarea
+              className={`${inputCls} min-h-[96px] w-full resize-y font-mono text-xs`}
+              rows={5}
+              value={String(value ?? '')}
+              placeholder={field.placeholder}
+              onChange={(e) => onChange(e.target.value)}
+            />
+          ) : (
+            <input className={`${inputCls} w-full`} value={String(value ?? '')} placeholder={field.placeholder} onChange={(e) => onChange(e.target.value)} />
+          )}
         </label>
       );
     case 'seed':
@@ -116,7 +128,12 @@ export function SettingField({
           {label}
           <span className="flex items-center gap-1">
             <input type="number" className={`${inputCls} w-24 font-mono text-xs`} value={Number(value)} onChange={(e) => onChange(Math.floor(Number(e.target.value) || 0))} />
-            <button type="button" title="Random seed" className="grid h-7 w-7 place-items-center rounded-md border border-white/10 hover:bg-white/10" onClick={() => onChange(Math.floor(Math.random() * 1_000_000))}>
+            <button
+              type="button"
+              title="Random seed"
+              className="grid h-7 w-7 place-items-center rounded-md border border-white/10 hover:bg-white/10"
+              onClick={() => onChange(Math.floor(Math.random() * 1_000_000))}
+            >
               {Icon.dice}
             </button>
           </span>

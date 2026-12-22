@@ -2,18 +2,18 @@
 
 A local desktop-browser app for making short, satisfying physics videos (Shorts / Reels / TikTok style). It has **21 templates** and an **Auto Studio** that plans, checks and renders a stream of videos that never repeat.
 
-| Category         | Templates                                                              |
-| ---------------- | ---------------------------------------------------------------------- |
-| Multiplication   | Ball Multiplier, Crush & Double, Cut & Multiply, Pinball Multiplier    |
-| Races            | Ball Race, Portal Maze                                                 |
-| Escape           | Ball Escape, Escape Race                                               |
-| Merge & evolve   | Drop & Merge                                                           |
+| Category         | Templates                                                                                 |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| Multiplication   | Ball Multiplier, Crush & Double, Cut & Multiply, Pinball Multiplier                       |
+| Races            | Ball Race, Portal Maze                                                                    |
+| Escape           | Ball Escape, Escape Race                                                                  |
+| Merge & evolve   | Drop & Merge                                                                              |
 | Competition      | Colour Takeover, Plinko Competition, Magnet Arena, Obstacle Tournament, Power Quest Arena |
-| Destruction      | Break the Walls, Tower Collapse                                        |
-| Forces & gravity | Gravity Switch, Black Hole Collector                                   |
-| Survival         | Ball Survival                                                          |
-| Transformation   | Shape Evolution                                                        |
-| Chain reactions  | Chain Reaction                                                         |
+| Destruction      | Break the Walls, Tower Collapse                                                           |
+| Forces & gravity | Gravity Switch, Black Hole Collector                                                      |
+| Survival         | Ball Survival                                                                             |
+| Transformation   | Shape Evolution                                                                           |
+| Chain reactions  | Chain Reaction                                                                            |
 
 **Studio**: tune any template in a live 9:16 preview and render a deterministic MP4 (H.264 + AAC).
 
@@ -300,17 +300,56 @@ Approved videos go into the persistent render queue (`data/render-queue.json`). 
 
 **Videos end with the winner.** By default a video stops shortly after the winner or result — the **Winner celebration** length (1.5–3.5 s; 3 s in the classic profile) — instead of running to the full duration. With the option off, the video is exactly the requested duration. The simulation still paces itself to the chosen duration, so a 40 s setting typically gives a 30–37 s video. Switch it off with **Video export → End the video 3 s after the winner / result**.
 
-**Power Quest Arena (2–3 minutes).** A physics RPG competition, built new to the "Power Quest Arena" spec: no earlier version existed in this project, so there was nothing to carry over. Three balls (Red, Blue, Green by default; 2–4 possible) race down a procedural branching course through three zones:
+**Power Quest Arena (2–3 minutes).** A physics RPG competition, built new to the "Power Quest Arena" spec: no earlier version existed in this project, so there was nothing to carry over. Four characters (2–4 possible) race down a procedural branching course through three zones:
+
 - the **Beginner zone** has plus and minus skills;
 - the **Advanced zone** has percentages and × multipliers;
 - the **Legendary zone** has legendary and sometimes mythical skills, with combos and curses.
 
-Every fork drops the field onto a rotating paddle. Which of the 2–3 lanes a ball falls into is decided by the physics, and each lane holds one skill orb from the **50-skill library** (15 common, 12 rare, 10 epic, 9 legendary, 4 mythical; each has a fixed vector icon, name, rarity colour and operation). A collection shows a card in the ball's colour, adds the icon to that ball's inventory and plays a rarity sound. Legendary and mythical pickups also get a headline.
+Every fork drops the field onto a rotating paddle. Which of the 2–3 lanes a ball falls into is decided by the physics, and each lane holds one skill orb from the **110-skill library** (33 common, 26 rare, 22 epic, 20 legendary, 9 mythical, in 11 elements; each has a fixed vector icon, name, rarity colour and operation). A collection shows a card in the ball's colour, adds the icon to that ball's inventory and plays a rarity sound. Legendary and mythical pickups also get a headline.
+
+**The cast.** Every ball is a character with a face, a costume drawn on the ball, a country flag on its name tag and its own lines:
+
+| Ball   | Name   | Country | Personality                                                    | Costume                                    |
+| ------ | ------ | ------- | -------------------------------------------------------------- | ------------------------------------------ |
+| Red    | Rex    | USA     | overconfident, sarcastic, celebrates too early, hates losing   | baseball cap with a star, cocky grin       |
+| Blue   | Carlos | Mexico  | friendly, street-smart, always making a deal, loves tacos      | sombrero, moustache (and a taco)           |
+| Green  | Robin  | Germany | intelligent, logical, brutally honest, easily frustrated       | alpine hat with a feather, round glasses   |
+| Yellow | Joye   | Italy   | charming, flirty, cheerfully confused, accidentally successful | slick hair, aviator sunglasses, gold chain |
+
+4 balls is the default, so the whole cast races; with 3, Joye sits out.
+
+**Dialogue.** Characters talk in speech bubbles over their ball, one line at a time (about 2–3.6 s each, longer lines longer). The race never waits for them. A bubble whose speaker is off screen is pinned to the screen edge with a small portrait. The face changes with the line.
+
+- **Book conversations.** Each of the 10 books has a short conversation for each reader. Theft, Doom and Swap have exact attacker → victim exchanges. When no exchange is written for a pair, the reader's own line plays, followed by the real victim's reaction.
+- **Valhalla blocks.** When a shield stops an attack, the shield holder reacts and the intended victim says nothing (with one special exchange when Rex attacks a shielded Joye).
+- **Swap with nobody ahead** becomes a speed boost and has its own lines.
+- **Books with no effect,** such as Theft with nothing to steal, get no dialogue.
+- **Only racing characters speak.**
+- **Race chatter:** one line for the start, legendary, mythical and curse pickups, Free Fall, themes, falling behind, pulling ahead, bumping, and finishing first. It stays rare: 6–9 lines, at least 3.5 s apart, and only when nobody else is talking.
+- **Priorities:** the finish line beats a successful attack or a shield block, which beats a book activation, which beats position talk, which beats other chatter. A higher priority cuts in; anything else waits at most 1.5 s and is dropped if it is outdated by then.
+- **Repeats:** a conversation used recently is not repeated; a variation is used instead, or nothing.
+- **When the calculation starts,** all talk stops except the finish line.
+- **Where it lives:** all lines are in `power-quest/dialogue-data.ts`. Selection and playback are in `power-quest/dialogue.ts`.
+
+**Pre-race scene.** Under **Pre-race scene** pick Office, Waiting room or Starting line, optionally a sign (e.g. `VEX OFFICE`), and type a script, one line each:
+
+```
+Note: Monday, 9:00 AM
+Robin: Good morning. You are all late.
+Rex: Champions arrive when they want.
+Carlos: Did someone bring breakfast tacos?
+```
+
+A line starts with a name (Rex, Carlos, Robin, Joye) or a colour (Red, Blue, Green, Yellow). Like a filmed conversation, only the character who is talking is on screen: they step into the shot, the line types out in their speech bubble with a typewriter keystroke per letter, and the framing switches sides when someone else talks (no name tags). The location is painted in detail and shown with depth of field, a vignette, a slow camera push-in, drifting light and, at the stadium, camera flashes. A line starting with `Note:` (or with no name) types onto a pinned message note. Lines for a character who is not racing are skipped. The scene plays before the pick-one countdown: up to 20 lines and 60 s. Its time comes out of the video length (a 125 s video stays 125 s), but the race always keeps at least 4 forks with about 12 s of course each, so lines that do not fit are left out. A **150 s video fits a full 20-line script**; at 125 s about 11 lines fit. When a long scene leaves less course, the race uses fewer forks (skills), down to 4. Auto Studio gives Power Quest concepts with a script at least 150 s. Typing sounds only ever play in the scene. With an empty script there is no scene.
+
+**Magic books, Free Fall and themes.** 3–5 different books lie on fork lanes (never the last fork). Each book can be taken once: the first ball to reach it reads it and it disappears, so a ball following on the same lane gets nothing. Twins clones the ball for the next fork, Theft steals a rival's last skill, Wings flies to the next fork, Doom makes the leader heavy, Valhalla shields against the next attack, Fortune steers into the rarest lane, Haste speeds up, Time slows the rivals, Swap trades places with the ball ahead, Chaos knocks the rivals off course. Books never enter the calculation. A Free Fall orb (most courses) switches the track off for 3 s; 1–2 theme orbs change the world (Lava, Ocean, Forest, Candy, Ice, Desert, Galaxy). The first ball into the arena gets a +100 First Finish bonus, applied last (never the MVP). Each seed also draws a course style (classic, machine, zigzag, pinball, gauntlet).
 
 **Mystery Power** (on by default) hides the running power until the end. When a ball approaches a fork with a legendary or mythical lane that would combine with, or conflict with, a skill it already holds, a **POSSIBLE COMBO** or **CONFLICT WARNING** card appears, for example "Flame Spirit + Phoenix Rebirth = ×4 instead of ×2". It is only shown while that ball can still take the lane. Harmony Charm blocks conflicts.
 
 **Timing.** The default 125 s splits into:
-- about 90 s of course, paced by a gentle assist that only acts when a ball is well off schedule;
+
+- about 90 s of course, paced by a gentle assist that only acts when a ball is well off schedule. A ball ahead of schedule gets a speed limit that never goes below a steady roll (300 px/s), so balls never crawl or stop; time saved on the course (e.g. after a long Free Fall) goes to a slightly slower calculation. A ball that has really stopped is nudged free after 1.3 s;
 - about 30 s of **final power calculation**: each competitor in turn, its skills applied in the order collected (0.8–1 s each, 1.5–2 s for legendary, mythical, combo or conflict steps), the running total, then the leaderboard updated with an animated insertion (**NEW LEADER** only when the lead really changes; ties are shown as ties);
 - 5 s of **champion and MVP**.
 
@@ -319,8 +358,10 @@ Every fork drops the field onto a rotating paddle. Which of the 2–3 lanes a ba
 **Lengths and layouts.** Presets are 120, 125, 150 and 180 s, plus a custom length; longer episodes get more forks (7 skills ≈ 150 s, 8 ≈ 180 s). Portrait puts the inventory at the top and preview cards at the bottom. Landscape uses a left inventory panel and a right panel with the next fork's skills; the calculation and celebration screens have their own layout for each orientation.
 
 **Preflight rejects** a Power Quest concept when:
+
 - a ball needed the arrival fallback;
-- a ball collected fewer than 4 or more than 9 skills;
+- a ball collected fewer than 3 or more than 11 skills (books can move or add one);
+- the course had books but no ball read one;
 - every ball collected exactly the same skills;
 - the reveals would get shorter than the minimum.
 
@@ -373,6 +414,84 @@ npm run generate -- --resume                                # render whatever is
 Ctrl+C cancels the current video and stops; `--resume` continues later. The command line and the app share the same data files, so you can use both.
 
 ---
+
+## 7b. Smart Power Grid — episodic Power Quest stories
+
+**Smart Power Grid** tab (top bar). Every video is the next episode of a running Power Quest story with the same four characters (Rex, Carlos, Robin, Joye). The manual **Power Quest** template in the Studio is unchanged.
+
+**Making an episode** (one button per step; nothing runs on a schedule, there is no live preview):
+
+1. **Generate Episode Script**. _Smart_ lets the engine choose the story from the race history. The priority is: the pending cliffhanger, then milestones, birthdays and scheduled events, rivalries and streaks, recent results, personal events, and comedy. It writes 3–5 lines for a 10–15 s opening that ends on a hook question. You can also pick a story type, or choose _Manual_ and write the lines yourself.
+2. **Edit** the script. You can change a line's text, speaker, emotion, movement and sound, reorder lines, add or remove them, regenerate a single line (↻), regenerate all, edit the hook, or switch mode. Then click **Approve script**.
+3. **Simulate race**. The race runs once and its result is frozen. That includes the physical finish order, the final power ranking (which decides the winner), skills, combos and the MVP. The opening plays before the race, so changing it now requires **Regenerate race…** (asks for confirmation, uses a new seed).
+4. **Ending**, written from the result:
+   - a victory line;
+   - an emotional reaction that ties back to the opening story;
+   - a **Next Episode** cliffhanger built from the updated statistics and checked against them (a claim like "3 in a row" is only made when it is true);
+   - three title suggestions that don't give away the winner, a description and hashtags.
+
+   Everything can be edited, and the cliffhanger can be swapped ("another one"). Editing the ending never re-runs the race. Then click **Approve ending** and **Render episode**.
+
+5. The render runs in the background (progress, elapsed time, ETA, Cancel). The finished file is checked (H.264 + AAC, expected length) and only then written to the history, once. A failed or cancelled render writes nothing; **Retry** renders the exact same episode.
+6. The **Completed** panel has a player, download, Open folder, Copy title, Copy description, Upload to Google Drive (on request only, never automatic) and Generate Next Episode.
+
+**Video**:
+
+- the opening story, with a character on screen from the first frame and a hook card at the end;
+- the pick-one countdown;
+- a race of about 50 s, with the usual in-race dialogue;
+- a ~10–12 s calculation in which all four characters calculate at once. It uses the same formulas and per-character order as Power Quest. A character with fewer skills holds its score, and the leader can change before the official ranking appears;
+- victory (2.6 s), reaction (2.8 s) and cliffhanger (3 s).
+
+Total length is about 80–90 s. The title is never drawn in the video.
+
+**Output and retention**: videos go to `<output>/smart-power-grid/power-quest-smart-000001-YYYY-MM-DD-HHMMSS.mp4`. The newest 5 are kept (configurable). After a new video is validated, only the oldest Smart video file is deleted. History, other templates' videos, files in progress and Drive copies are never touched. The ending editor warns before a video that has not been uploaded to Drive is due for deletion.
+
+**Data**: `data/smart/universe.json` holds the character profiles, every episode's record, cliffhangers, dialogue usage and the settings. `data/smart/draft.json` holds the episode in progress. Both are written atomically, with a `.bak` copy. Deleting a video never deletes its history.
+
+**Characters**: the profiles are editable on the page. Edit names, birthdays (MM-DD), traits, family, friends, pets, food, rivals and accessories. A relative or pet marked off is never mentioned. _Signature lines_ (on by default) adds short nods to famous catchphrases: Joye's "How you doin'?", American film lines for Rex, German thinkers and composers for Robin, and Mexican TV comedy for Carlos ("¡No contaban con mi astucia!"). Untick it per character to turn these off.
+
+**Anti-repetition**:
+
+- the same exact line does not return within 20 episodes, and an opening sentence shape not within 5;
+- the same personal event does not return within 18 episodes, and the same cliffhanger question not within 10;
+- near-duplicate lines are rejected, and rarely used lines are preferred;
+- when a pool runs dry, it first borrows from a related pool, then relaxes one rule at a time.
+
+These windows and the story weights are in _Smart settings_. Everything is offline: no paid AI.
+
+### Character memory and relationships (Character Universe)
+
+The **Character Universe** card on the Smart Power Grid page gives Rex, Carlos, Robin and Joye a lasting memory. Race statistics stay in the episode history; memories are a separate layer on top of them.
+
+- **Memories**: personal, emotional, relationship, competition and continuity memories. Each has a title, the phrase a character uses to recall it, importance, emotion, related characters, status (active, unresolved, resolved, archived, disabled), and how often and when it was last used. The timeline can be searched and filtered by character, category and status. You can add, edit, mark important, archive, disable or restore memories, and choose one for the next episode (**next**). Disabled memories are never used in automatic stories. Nothing is ever deleted.
+- **Automatic memories**: after an episode's race, the ending step shows _what this episode adds_. That covers new memories (first victory, milestone, streak, comeback, power record, photo finish, promises, help and encouragement, manual events), promise and arc updates, and relationship changes. You can untick or retitle any of them. They are saved only when the video renders and validates, in the same write as the episode history. A failed or cancelled render saves nothing, and a retry never duplicates them.
+- **Promises** ("I promised Abuela Rosa a trophy"): pending → in progress → fulfilled, broken or cancelled. A promise is kept only by a real race result that meets its condition (win, top three, finish ahead of someone, N lifetime wins, or by hand). The race is never changed for it.
+- **Story arcs** start from what really happened: promises, losing runs, a rival's title defence, close races to a milestone, helping hands. Each has stages and an outcome. At most 3 are active at once (configurable); extra arcs wait as _planned_. You can pause, resume, resolve or cancel them, or add a custom arc.
+- **Relationships**: six pairs, each with internal friendship, rivalry, respect, trust and teasing scores that change a little after each episode. The scores steer who answers whom and are shown only as plain sentences ("Rex and Joye are close friends, with a strong rivalry"). They never appear in a video.
+- **Running jokes**: Rex's pet, Carlos's lucky charm, Robin's calculations and Joye's sunglasses. Each has several variations and a cooldown, and you can edit them or add your own.
+- **Callbacks**: memories come back in openings, reactions and cliffhangers after their category's cooldown (funny 20, family 25, emotional 15, joke 10, achievement 12 episodes).
+- **Personal events**: write a line ("Today is Abuela Rosa's birthday") and choose what it becomes: a one-time story, a permanent memory, a new promise, a new arc or a running joke. It can be scheduled for an episode number or a date.
+- **Audience notes**: comments you add by hand (nothing is fetched). Notes that name characters make their stories a little more likely.
+- **Continuity checks**: before a script or ending is approved, it is checked for switched-off relatives or pets, family members the profile doesn't have, false "first win" or "N in a row" claims, promises that aren't open, and disabled memories.
+- **Birthdays** are blank by default. Set one in the character editor to enable birthday stories.
+- **Data**: the memory lives in `data/smart/universe.json` (schema version 2). Upgrading from version 1 first copies the file to `universe.backup-v1.json`. The **Data** tab exports the whole universe as JSON. Import (refused while an episode is in progress) copies the current file to `universe.before-import-<time>.json` first. Deleting old videos never touches memories, promises or arcs.
+
+---
+
+### Smart Power Grid V2 (physics fix, arena, ending, story)
+
+- **Physics fix (also in manual Power Quest).** Balls no longer stop on a downslope and then roll uphill. Cause: the pacing assist lowers gravity for a ball that is ahead, so it crawls. The anti-stuck rule only measured downward progress, so it treated the crawling ball as stuck. It then pushed the ball _up and toward the middle_, which on a slope sends it uphill. The rule now reads the ball's real support surface: on a slope it pushes along the downhill tangent, and only a ball wedged in a corner or on a flat gets the old hop. Uphill movement from collisions, bumpers or books is unchanged.
+- **Physics check (dev):** `npx tsx scripts/physics-check.ts [races=100] [firstSeed=1] [--details]` runs races headless with a probe. The probe records every reversal from downhill to uphill on a slope and its cause (ball collision, obstacle, book, corner, anti-stuck rule, unexplained), plus out-of-bounds and penetration. It exits with an error on any unexplained or anti-stuck reversal. A debug overlay (`debugPhysics`) draws outlines, velocity, gravity, normals and contacts. It is off in every render.
+- **Opening:** shorter lines appear in 0.2–0.5 s. The listener stays on screen and reacts. Characters are larger, with a _POWER QUEST • EP 00N_ badge. Generic openers are rejected, and no phrase repeats within an episode.
+- **Race:** a phone-sized board with the live power as the big number (leader in gold) and the **track** position as a separate tag. Some real race events become two-character exchanges: overtakes, legendary or negative skills, the first finish, big gaps. They play one line at a time, within the existing dialogue budget, and never affect the race.
+- **Final Power Showdown (arena):** a fixed 2×2 grid (Rex top-left, Carlos top-right, Robin bottom-left, Joye bottom-right). Each fighter shows a big power number from the scoring engine, a rank badge, the current skill and its real ± change, and a progress bar. COMBO / CONFLICT / LEGENDARY effects, a _NEW POWER LEADER_ banner and the top-two gap ("8 POWER APART!") are shown too.
+- **Ending:** a large winner with a victory line that matches the history: first, second, streaks, after a drought, close win, beating a rival, record, kept promise. Reactions are side by side on one stage, with a close-up for single or long lines. A short cliffhanger (≤ 12 words) runs under _WHAT HAPPENS NEXT?_, followed by a pulsing **FOLLOW — for the next race!** button (no episode number, so it reads the same in episode 3 or 300).
+- **Exposure balancing:** stories about characters who had little attention in the last 10 episodes get a mild weight boost (0.7–1.6×). The race is never touched.
+- **Preview (dev):** `npx tsx scripts/smart-preview.ts <scratchDir> [--episodes=N] [--seed=S] [--video] [--res=720]` plays N episodes in an isolated new folder (its own store and output; never `data/` or Drive) and saves frames, plus an MP4 with `--video`, of the last one.
+- **Page layout:** tabs for *Create episode* (workflow, with season standings and the open cliffhanger beside it), *Episodes*, *Characters & memory* and *Settings*. Open it directly at `http://localhost:5180/#smart`.
+- **Reset episodes** (Episodes tab): *Reset everything*, or *Keep up to an episode* (e.g. keep 1–12 and remove 13–14). It previews what goes and asks you to type a confirmation. Stats, cliffhangers, dialogue history and character memories return to how they were after the kept episode, and the next video becomes episode N + 1. Before anything changes, a backup goes to `data/smart/reset-backup-<time>/`: the universe, the draft, and the removed episodes' videos (moved, not deleted). Videos on Google Drive are not touched; profiles, settings and anything added by hand stay. Each commit saves `data/smart/snapshots/before-<episode>.json`, which makes the reset exact. Episodes made before snapshots existed are reset approximately (relationship scores and joke counts stay).
+- **Fresh start (2026-12-22):** the first episode's data was cleared. The previous `universe.json`, draft and video are kept in `data/smart/reset-backup-2026-12-22T09-43-34-624Z/`. Profiles and settings were kept.
 
 ## 8. Google Drive setup (optional)
 
@@ -522,6 +641,8 @@ src/                 React UI + shared engine (also imported by the server)
   engine/            V1 circle physics, rigid-body engine (rigid/), renderer + HUD, audio,
                      mechanics library, procedural objects, environments, themes
   simulations/       21 templates (simulation.ts + definition.ts each) and the registry
+                     (smart-power-grid/: the episode presentation on top of Power Quest)
+  smart/             Smart Power Grid story engine: profiles, dialogue library, stats, story, ending
   templates/         template catalog (metadata, settings fields, randomize / describe / validate)
   views/             Dashboard, Template Library, Auto Studio, Calendar, History, Settings
   settings/          defaults + settings schema
@@ -533,6 +654,7 @@ server/              local Express server (127.0.0.1 only)
   ffmpeg/            FFmpeg detection and process helpers
   google-drive/      OAuth, encrypted token store, Drive client, uploads
   generation/        planner, fingerprints / novelty, preflight, JSON store, render queue, API
+  smart/             Smart Power Grid: universe / draft store, episode workflow, simulation worker, API
   config/            config file and paths
 scripts/render-cli.ts    command-line renderer
 scripts/generate-cli.ts  command-line Auto Studio

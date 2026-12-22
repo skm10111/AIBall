@@ -437,6 +437,34 @@ function synthCue(sr: number, v: number): Float32Array {
   return out;
 }
 
+/**
+ * Typewriter key: a short filtered noise click with a tiny woody resonance (four slightly different keys).
+ * Used only by the pre-race scene, never during the race.
+ */
+function synthType(sr: number, variant: number): Float32Array {
+  const len = Math.floor(sr * 0.09);
+  const out = new Float32Array(len);
+  const rng = new Rng(900 + variant);
+  const thock = 170 + variant * 23;
+  const ring = 2300 + variant * 310;
+  let hp = 0;
+  let prev = 0;
+  for (let i = 0; i < len; i++) {
+    const t = i / sr;
+    // sharp key click: high-passed noise, 3 ms
+    const n = rng.next() * 2 - 1;
+    hp = 0.82 * (hp + n - prev);
+    prev = n;
+    const click = hp * envelope(t, 0.0003, 0.003);
+    // the key bottoming out: a short low thock
+    const body = Math.sin(2 * Math.PI * thock * t) * envelope(t, 0.0008, 0.022);
+    // a tiny metallic ring from the typebar
+    const metal = 0.25 * Math.sin(2 * Math.PI * ring * t) * envelope(t, 0.001, 0.014);
+    out[i] = 0.75 * click + 0.55 * body + metal;
+  }
+  return out;
+}
+
 const VARIANTS: Record<SoundType, number> = {
   collision: PENTA.length,
   multiply: 5,
@@ -453,6 +481,7 @@ const VARIANTS: Record<SoundType, number> = {
   break: 3,
   win: 1,
   cue: 11,
+  type: 4,
 };
 
 const cache = new Map<string, Float32Array>();
@@ -501,5 +530,7 @@ function synth(type: SoundType, v: number, mat: number, sr: number): Float32Arra
       return synthWin(sr);
     case 'cue':
       return synthCue(sr, v);
+    case 'type':
+      return synthType(sr, v);
   }
 }

@@ -48,7 +48,7 @@ export type FieldDef =
   | (BaseField & { type: 'toggle' })
   | (BaseField & { type: 'select'; options: { value: string | number; label: string }[] })
   | (BaseField & { type: 'color' })
-  | (BaseField & { type: 'text'; placeholder?: string })
+  | (BaseField & { type: 'text'; placeholder?: string; multiline?: boolean })
   | (BaseField & { type: 'seed' })
   | (BaseField & { type: 'asset'; accept: string; nameKey?: string });
 

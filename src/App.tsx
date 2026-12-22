@@ -14,6 +14,7 @@ import { AutoStudio } from './views/AutoStudio';
 import { CalendarView } from './views/CalendarView';
 import { HistoryView } from './views/HistoryView';
 import { GenerationSettings } from './views/GenerationSettings';
+import { SmartDashboard } from './views/smart/SmartDashboard';
 
 function MainView() {
   const view = useGenStore((s) => s.view);
@@ -34,6 +35,7 @@ function MainView() {
     auto: <AutoStudio />,
     calendar: <CalendarView />,
     history: <HistoryView />,
+    smart: <SmartDashboard />,
     settings: <GenerationSettings />,
   }[view];
   return <main className="min-h-0 flex-1 overflow-y-auto">{page}</main>;

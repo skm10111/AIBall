@@ -30,6 +30,19 @@ import {
   type Skill,
 } from './skills';
 
+import { CAST, drawCharacter, drawFlag, type Character, type CharKey, type Mood } from './characters';
+import { DialogueManager, bookConversation, chatterConversation, type BookOutcome, type PlannedConversation, type ShownLine } from './dialogue';
+import type { ChatterKind } from './dialogue-data';
+import { PreRaceScene, SCENE_TITLE, parseScene } from './scene';
+
+/** a race situation a character can talk about; 'overtake' is only raised when `overtakeTalk` is on */
+export type RaceTalkKind = ChatterKind | 'overtake';
+
+/** a skill that lowers power (a minus, a negative percent or a × below 1) */
+function isCurse(s: Skill): boolean {
+  return s.op.kind === 'sub' || (s.op.kind === 'pct' && s.op.v < 0) || (s.op.kind === 'mul' && s.op.v < 1);
+}
+
 export type Zone = 'beginner' | 'advanced' | 'legendary';
 const ZONE_LABEL: Record<Zone, string> = { beginner: 'BEGINNER ZONE', advanced: 'ADVANCED ZONE', legendary: 'LEGENDARY ZONE' };
 const ZONE_SUB: Record<Zone, string> = { beginner: 'plus and minus skills', advanced: 'percent and × skills', legendary: 'combos and curses' };
@@ -37,12 +50,6 @@ const ZONE_TINT: Record<Zone, string> = { beginner: '#3ddc84', advanced: '#4fa8f
 /** share of the gameplay time at which the advanced / legendary zones begin (2–25 s, 25–55 s, 55–85 s of 90) */
 const ZONE_AT: [number, number] = [0.27, 0.61];
 
-const HERO_COLORS = [
-  { name: 'Red', color: '#ff4d5e' },
-  { name: 'Blue', color: '#3d8bff' },
-  { name: 'Green', color: '#3ddc84' },
-  { name: 'Yellow', color: '#ffd23f' },
-];
 const RACER_CAT = 2;
 const GO_TIME = 0.4;
 /** estimated seconds per course piece (the pacing assist corrects the rest) */
@@ -67,6 +74,29 @@ const KEEP_CAT = 16;
 /** Free Fall: seconds the track is switched off */
 const FREE_FALL_SECONDS = 3;
 const FALL_MAX_VY = 950;
+/** the pacing assist never holds a ball below this speed (px/s): ahead of schedule it rolls steadily, never crawls */
+const PACE_MIN_SPEED = 300;
+/** below this speed (px/s) a ball without progress counts as stopped */
+const STUCK_SPEED = 60;
+/** a ball rolling down a slope at least this fast (px/s along the slope) is moving, not stuck */
+const STUCK_ROLL_SPEED = 12;
+
+/** the surface a ball rests on (see PowerQuestSimulation.support) */
+export interface Support {
+  contacts: number;
+  /** averaged surface normal, pointing from the surface towards the ball */
+  nx: number;
+  ny: number;
+  /** downhill direction along the surface (unit; 0 on flat ground) */
+  tx: number;
+  ty: number;
+  slope: boolean;
+  wedged: boolean;
+}
+const NO_SUPPORT: Support = { contacts: 0, nx: 0, ny: 0, tx: 0, ty: 0, slope: false, wedged: false };
+/** a long pre-race scene may cut the course down to this many forks, each given at least COURSE_PER_FORK seconds */
+const SCENE_MIN_FORKS = 4;
+const COURSE_PER_FORK = 12;
 
 /** world themes a theme orb switches to (background gradient and track colour) */
 const THEMES = [
@@ -91,11 +121,11 @@ interface Special {
 }
 
 /** ceremony timing (s): header, simple skill, important skill, final reveal, leaderboard insert */
-const T_HEAD = 1.3;
-const T_SIMPLE = 0.9;
-const T_IMPORTANT = 1.7;
-const T_FINAL = 1.3;
-const T_INSERT = 1.0;
+export const T_HEAD = 1.3;
+export const T_SIMPLE = 0.9;
+export const T_IMPORTANT = 1.7;
+export const T_FINAL = 1.3;
+export const T_INSERT = 1.0;
 
 interface Lane {
   skill: Skill;
@@ -128,6 +158,9 @@ interface BookSpot {
   x: number;
   y: number;
   orb: Body;
+  /** single use: the ball that took it (−1 while it lies there) and when */
+  takenBy: number;
+  takenAt: number;
 }
 /** Book of Twins: a temporary copy of a ball that collects one skill for its owner at one fork */
 interface Clone {
@@ -196,7 +229,7 @@ interface Preview {
   op: Op;
   t: number;
 }
-interface CalcPlan {
+export interface CalcPlan {
   ci: number;
   steps: CalcStep[];
   final: number;
@@ -209,7 +242,7 @@ interface CalcPlan {
   insertAt: number;
   end: number;
 }
-interface Cue {
+export interface Cue {
   t: number;
   fn: () => void;
 }
@@ -267,8 +300,8 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   champion: number[] = [];
   mvp: MvpResult | null = null;
   ceremonyEnd = -1;
-  private cues: Cue[] = [];
-  private cueIdx = 0;
+  protected cues: Cue[] = [];
+  protected cueIdx = 0;
   private resultCalled = false;
   /** expected reveal time vs available time (preflight check): skills per second scale used */
   revealScale = 1;
@@ -299,8 +332,26 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   /** guided lane entry: body → fork and lane it is steered into */
   private guides = new Map<Body, { fork: number; lane: number }>();
   private bookFx: BookFx[] = [];
-  /** dialogs: speech bubbles over the balls (rare: a budget of 1–5 per video) */
-  dialogs: Array<{ hero: number; text: string; t: number }> = [];
+  /** the characters racing (competitor order) */
+  cast: Character[] = [];
+  /** the pre-race scene, played by the countdown wrapper before the countdown (null = none) */
+  prelude: PreRaceScene | null = null;
+  /** seconds the scene may take at this video length (the rest of the script is left out) */
+  sceneRoom = 0;
+  /** forks on the course (the skill target, fewer when a long scene needs the time) */
+  forkCount = 0;
+  /** what the characters say: one conversation at a time (book conversations, race chatter, the finish) */
+  talk = new DialogueManager();
+  private talkClosed = false;
+  /** every book read and the conversation it got (null: none fitted, or it was outdated / outranked) */
+  bookTalk: Array<{ t: number; book: string; actor: CharKey; target?: CharKey; outcome: BookOutcome; blockedBy: CharKey[]; conv: string | null; accepted: boolean }> = [];
+  /** race chatter said so far (situation and speaker) */
+  chatter: Array<{ hero: number; kind: RaceTalkKind; t: number; other?: number }> = [];
+  /** Smart Power Grid: announce lead changes in the race (manual Power Quest keeps it off) */
+  protected overtakeTalk = false;
+  private raceLeader = -1;
+  private dialogKindCount = new Map<string, number>();
+  private goSaid = false;
   private dialogRng: Rng;
   private dialogBudget = 0;
   private lastDialog = -100;
@@ -315,7 +366,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     this.skillRng = new Rng(((config.params.seed >>> 0) ^ 0x2c1b3c6d) >>> 0);
     this.bookRng = new Rng(((config.params.seed >>> 0) ^ 0x6b43a9b5) >>> 0);
     this.dialogRng = new Rng(((config.params.seed >>> 0) ^ 0x1f83d9ab) >>> 0);
-    this.dialogBudget = [1, 2, 3, 3, 4, 4, 5][this.dialogRng.int(0, 7)];
+    this.dialogBudget = [6, 7, 7, 8, 8, 9][this.dialogRng.int(0, 6)];
     this.init();
   }
 
@@ -334,6 +385,26 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   }
 
   // ---- setup -------------------------------------------------------------------------------------------------
+  /** seconds the final calculation needs for n competitors with k skills each (the course gets the rest) */
+  protected calcBudget(n: number, k: number): number {
+    // + one important reveal for the first-finish bonus, + room for skills gained from books (Twins, Theft)
+    return n * (T_HEAD + T_FINAL + T_INSERT) + n * (k + 0.4) * 1.15 + T_IMPORTANT + T_SIMPLE * 2;
+  }
+
+  /** seconds the race is planned to fill (the video length) */
+  protected timelineSeconds(): number {
+    return this.duration;
+  }
+
+  /** the pre-race scene from the template settings (null = none); it may take up to `sceneRoom` seconds */
+  protected makePrelude(W: number, H: number): PreRaceScene | null {
+    const p = this.p;
+    const loc = p.sceneLocation ?? 'none';
+    if (loc === 'none') return null;
+    const lines = parseScene(p.sceneLines ?? '', this.cast, this.sceneRoom);
+    return lines.length ? new PreRaceScene(loc, (p.sceneTitle ?? '').trim().toUpperCase() || SCENE_TITLE[loc], lines, this.cast, W, H) : null;
+  }
+
   protected setup(): void {
     const p = this.p;
     const W = this.width;
@@ -342,15 +413,25 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     this.r = Math.max(12, Math.min(26, p.ballRadius));
     // timeline: the wrapped simulation runs (export − 3 s); the opening takes the profile's intro length
     const lead = Math.round(this.cinema.introSeconds * PHYSICS_HZ) / PHYSICS_HZ;
-    const total = this.duration + COUNTDOWN_SECONDS;
-    this.endSim = Math.max(30, total - lead - 0.05);
+    const total = this.timelineSeconds() + COUNTDOWN_SECONDS;
+    this.cast = CAST.slice(0, n);
     // the champion is announced (result) the moment the ceremony ends, and the video ends one celebration later:
     // no dead time between the winner reveal and the result banner / engagement line
     this.celebSeconds = Math.max(1.5, this.cinema.celebrationSeconds);
-    const target = Math.max(5, Math.min(8, Math.round(p.skillTarget)));
-    // + one important reveal for the first-finish bonus, + room for skills gained from books (Twins, Theft)
-    const budget = n * (T_HEAD + T_FINAL + T_INSERT) + n * (target + 0.4) * 1.15 + T_IMPORTANT + T_SIMPLE * 2;
-    this.gameplayEnd = Math.max(20, this.endSim - this.celebSeconds - budget);
+    // calculation time for k skills each
+    const budgetFor = (k: number) => this.calcBudget(n, k);
+    const avail = total - lead - 0.05 - this.celebSeconds;
+    // the pre-race scene plays before the countdown and comes out of the video length. It may take the course down
+    // to SCENE_MIN_FORKS forks of COURSE_PER_FORK seconds each: a 150 s video fits a full 20-line script
+    this.sceneRoom = Math.max(0, avail - budgetFor(SCENE_MIN_FORKS) - SCENE_MIN_FORKS * COURSE_PER_FORK);
+    this.prelude = this.makePrelude(W, H);
+    const scene = this.prelude ? Math.round(this.prelude.seconds * PHYSICS_HZ) / PHYSICS_HZ : 0;
+    this.endSim = Math.max(30, total - lead - scene - 0.05);
+    // skills per ball (= forks): as set, unless a long scene leaves too little course for them
+    let target = Math.max(5, Math.min(8, Math.round(p.skillTarget)));
+    while (target > SCENE_MIN_FORKS && avail - scene - budgetFor(target) < target * COURSE_PER_FORK) target--;
+    this.forkCount = target;
+    this.gameplayEnd = Math.max(20, this.endSim - this.celebSeconds - budgetFor(target));
 
     this.world.gravityY = Math.max(400, p.gravity);
     this.trackW = Math.min(W * 0.88, H * 0.72);
@@ -369,11 +450,11 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     }
     this.placeSpecials(target);
 
-    // competitors: Red, Blue, Green (Yellow) in fixed start slots drawn per seed
+    // competitors: the cast (Rex, Carlos, Robin, Joye) in start slots drawn per seed
     const comps = this.makeCompetitors(n);
     comps.forEach((c, i) => {
-      c.name = HERO_COLORS[i].name;
-      c.color = HERO_COLORS[i].color;
+      c.name = this.cast[i].name;
+      c.color = this.cast[i].color;
     });
     const slots = Array.from({ length: n }, (_, i) => i);
     const srng = new Rng(((p.seed >>> 0) ^ 0x5f3759df) >>> 0);
@@ -397,7 +478,25 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       b.category = RACER_CAT;
       if (!p.ballCollisions) b.mask = 0xffff & ~RACER_CAT;
       comp.bodies.push(b);
-      this.heroes.push({ comp, body: b, books: new Set(), hasteUntil: -1, slowUntil: -1, doomUntil: -1, shield: false, inv: [], held: new Set(), forks: new Set(), bonuses: new Set(), arrived: -1, best: shelfY, bestAt: 0, kicks: 0, streak: 0, lastKick: -10 });
+      this.heroes.push({
+        comp,
+        body: b,
+        books: new Set(),
+        hasteUntil: -1,
+        slowUntil: -1,
+        doomUntil: -1,
+        shield: false,
+        inv: [],
+        held: new Set(),
+        forks: new Set(),
+        bonuses: new Set(),
+        arrived: -1,
+        best: shelfY,
+        bestAt: 0,
+        kicks: 0,
+        streak: 0,
+        lastKick: -10,
+      });
     }
     this.camX = this.camTargetX = W / 2;
     this.camY = this.camTargetY = shelfY + H * 0.3;
@@ -828,7 +927,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       const orb = this.addSensor(circle(this.r * 1.5), bx, by, 'book');
       orb.category = SENSOR_CAT;
       orb.tag = this.bookSpots.length;
-      this.bookSpots.push({ book: bp.book, fork: index, lane: bp.lane, x: bx, y: by, orb });
+      this.bookSpots.push({ book: bp.book, fork: index, lane: bp.lane, x: bx, y: by, orb, takenBy: -1, takenAt: -1 });
     }
     return chuteTop + chuteH + 70;
   }
@@ -923,12 +1022,14 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         h.bestAt = t;
         continue;
       }
-      // pacing assist: a ball well behind the schedule gets a little more gravity, one well ahead a little
-      // less and some drag; inside ±260 px nothing changes, so the physics decides the order and the lanes
+      // pacing assist: a ball well behind the schedule gets a little more gravity; one well ahead a little less
+      // and a speed limit that never goes below a steady roll (no drag, so it never looks stopped); inside
+      // ±220 px nothing changes, so the physics decides the order and the lanes
       const d = yStar - b.y;
       const dd = Math.abs(d) < 220 ? 0 : d - Math.sign(d) * 220;
-      b.gravityScale = Math.max(0.45, Math.min(2.4, 1 + dd / 240));
-      b.linearDamping = dd < 0 ? Math.min(1.6, -dd / 380) : this.p.airDrag;
+      b.gravityScale = Math.max(0.55, Math.min(2.4, 1 + dd / 240));
+      b.linearDamping = this.p.airDrag;
+      let vmax = dd < 0 ? Math.max(PACE_MIN_SPEED, 600 + dd * 3) : Infinity;
       // book effects (race only)
       if (h.doomUntil > t) {
         b.gravityScale = Math.min(b.gravityScale, 0.55);
@@ -940,26 +1041,150 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       if (h.hasteUntil > t) {
         b.gravityScale = Math.max(b.gravityScale, 1.7);
         b.linearDamping = 0;
+        vmax = Infinity;
       }
-      // anti-stuck
-      if (b.y > h.best + 6) {
-        h.best = b.y;
+      // catch-up: from 4 s before the course should be done, a ball still on it falls a little faster each second
+      // (a book like Doom or Chaos can cost a ball several seconds late in the race)
+      const late = t - (this.gameplayEnd - 4);
+      if (late > 0 && h.doomUntil <= t && h.slowUntil <= t) {
+        b.gravityScale = Math.max(b.gravityScale, Math.min(2.6, 1.5 + late * 0.15));
+        b.linearDamping = 0;
+        vmax = Infinity;
+      }
+      const sp = Math.hypot(b.vx, b.vy);
+      if (sp > vmax) {
+        b.vx *= vmax / sp;
+        b.vy *= vmax / sp;
+      }
+      // anti-stuck: no progress for a while (sooner when the ball has really stopped). A ball rolling down a
+      // slope is progressing even when its height changes slowly, so it is never treated as stuck.
+      const sup = this.support(b);
+      if (b.y > h.best + 6 || (sup.slope && b.vx * sup.tx + b.vy * sup.ty > STUCK_ROLL_SPEED)) {
+        h.best = Math.max(h.best, b.y);
         h.bestAt = t;
-      } else if (t - h.bestAt > 2.4) {
-        // anti-stuck: a nudge towards the middle of the track, stronger each time at the same spot
+      } else if (t - h.bestAt > (sp < STUCK_SPEED ? 1.3 : 2.4)) {
         h.streak = t - h.lastKick < 3.5 ? h.streak + 1 : 0;
         h.lastKick = t;
         h.bestAt = t;
         h.kicks++;
-        const toMid = b.x < (this.x0 + this.x1) / 2 ? 1 : -1;
-        b.vx += toMid * (240 + 140 * Math.min(4, h.streak));
-        b.vy -= 180 + 140 * Math.min(4, h.streak);
+        const k = Math.min(4, h.streak);
+        if (sup.slope && !sup.wedged) {
+          // resting on a slope: help it the way gravity would, down the slope (never uphill, never upward)
+          const push = 160 + 100 * k;
+          b.vx += sup.tx * push;
+          b.vy += sup.ty * push;
+        } else {
+          // wedged (between pegs, in a corner) or on flat ground: a hop towards the middle of the track
+          const toMid = b.x < (this.x0 + this.x1) / 2 ? 1 : -1;
+          b.vx += toMid * (240 + 140 * k);
+          b.vy -= 180 + 140 * k;
+        }
+        this.onKick?.(this.heroes.indexOf(h), sup);
       }
     }
     this.updateGuides();
     this.updateClones(t);
     this.updateGhosts(t);
     this.updateFlights(t);
+  }
+
+  /**
+   * The surface a ball rests on, from the last physics contacts with track geometry: the downhill direction
+   * along it (gravity projected on the surface), whether it is a real slope, and whether the ball is wedged
+   * between surfaces that push from different sides.
+   */
+  support(b: Body): Support {
+    let nx = 0;
+    let ny = 0;
+    let n = 0;
+    let minDot = 1;
+    let fx = 0;
+    let fy = 0;
+    for (const m of this.world.contacts) {
+      const other = m.a === b ? m.b : m.b === b ? m.a : null;
+      if (!other || other.type === 'dynamic' || other.sensor || m.count === 0) continue;
+      // normal from the surface towards the ball
+      const sx = m.a === b ? -m.nx : m.nx;
+      const sy = m.a === b ? -m.ny : m.ny;
+      if (n > 0) minDot = Math.min(minDot, sx * fx + sy * fy);
+      else {
+        fx = sx;
+        fy = sy;
+      }
+      nx += sx;
+      ny += sy;
+      n++;
+    }
+    if (!n) return NO_SUPPORT;
+    const l = Math.hypot(nx, ny) || 1;
+    nx /= l;
+    ny /= l;
+    // gravity (0, 1) minus its component along the normal
+    let tx = -ny * nx;
+    let ty = 1 - ny * ny;
+    const tl = Math.hypot(tx, ty);
+    // supported from below by a surface tilted at least ~2.5°
+    const slope = ny < -0.3 && tl > 0.045;
+    if (tl > 1e-9) {
+      tx /= tl;
+      ty /= tl;
+    } else tx = ty = 0;
+    return { contacts: n, nx, ny, tx, ty, slope, wedged: n > 1 && minDot < 0.6 };
+  }
+
+  /** development hook: called when the anti-stuck rule helps a ball (never set in production) */
+  onKick: ((hero: number, sup: Support) => void) | null = null;
+  /** development only: draw velocities, gravity, contact normals and collision outlines (never in production) */
+  debugPhysics = false;
+
+  isFlying(b: Body): boolean {
+    return this.flights.has(b);
+  }
+  isGhost(b: Body): boolean {
+    return this.ghosts.has(b);
+  }
+  cloneBodies(): Body[] {
+    return this.clones.map((c) => c.body);
+  }
+  /** a book was used within `w` seconds of `t` (Chaos, Swap … move balls) */
+  bookEventNear(t: number, w: number): boolean {
+    return this.bookLog.some((e) => Math.abs(e.t - t) < w);
+  }
+
+  /** development overlay (see debugPhysics) */
+  private drawPhysicsDebug(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(0,255,255,0.5)';
+    for (const o of this.world.bodies) {
+      if (!o.alive || o.type === 'dynamic' || o.sensor || o.shape.kind !== 'poly' || !o.wv.length) continue;
+      ctx.beginPath();
+      for (let i = 0; i < o.wv.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, o.wv[i], o.wv[i + 1]);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    const arrow = (x: number, y: number, dx: number, dy: number, col: string) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + dx, y + dy);
+      ctx.stroke();
+    };
+    for (const h of this.heroes) {
+      const b = h.body;
+      if (!b.alive) continue;
+      arrow(b.x, b.y, b.vx * 0.15, b.vy * 0.15, '#00ff66'); // velocity
+      arrow(b.x, b.y, 0, 40 * b.gravityScale, '#ffffff'); // gravity (scaled by the pacing assist)
+      const sup = this.support(b);
+      if (sup.contacts) {
+        arrow(b.x, b.y, sup.nx * 50, sup.ny * 50, '#ff3366'); // surface normal
+        arrow(b.x, b.y, sup.tx * 50, sup.ty * 50, '#ffcc00'); // downhill tangent
+      }
+    }
+    ctx.fillStyle = '#ff3366';
+    for (const m of this.world.contacts) for (let k = 0; k < m.count; k++) ctx.fillRect(m.p[k].x - 3, m.p[k].y - 3, 6, 6);
+    ctx.restore();
   }
 
   // ---- Free Fall, themes ---------------------------------------------------------------------------------------
@@ -997,10 +1222,18 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     this.emit('cue', 0.8, 2);
     this.burst(sp.x, sp.y, '#ffffff', 40, 700, 6);
     const name = this.heroes[hi].comp.name;
-    this.entEvent({ type: 'milestone', comps: [hi], intensity: 1, importance: 8, x: sp.x, y: sp.y, label: `say:FREE FALL!|${name} switched off the track for ${FREE_FALL_SECONDS} s` });
+    this.entEvent({
+      type: 'milestone',
+      comps: [hi],
+      intensity: 1,
+      importance: 8,
+      x: sp.x,
+      y: sp.y,
+      label: `say:FREE FALL!|${name} switched off the track for ${FREE_FALL_SECONDS} s`,
+    });
     // another ball comments
     const other = this.pickSpeaker((i) => i !== hi);
-    if (other >= 0) this.trySay(other, 'freefall', ['Weeeee!', `Thanks ${name}!`, "I'm falling, baby!", 'Bring it back!'], 0.85);
+    if (other >= 0) this.trySay(other, 'freefall', 0.85);
   }
 
   /** after the free fall each ball becomes solid again as soon as it is clear of all track geometry */
@@ -1040,30 +1273,77 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     this.entEvent({ type: 'milestone', comps: [hi], intensity: 0.9, importance: 7, x: sp.x, y: sp.y, label: `say:NEW WORLD: ${THEMES[next].name}!|${name} changed the theme` });
     // the one who changed it likes it; the others are not so sure
     const k = this.dialogRng.int(0, 3);
-    if (k === 0) this.trySay(hi, 'theme', ["Yes! That's what I'm talking about!"], 0.8);
+    if (k === 0) this.trySay(hi, 'theme-own', 0.8);
     else {
       const other = this.pickSpeaker((i) => i !== hi);
-      if (other >= 0) this.trySay(other, 'theme', [k === 1 ? "I don't like this color..." : 'Are we in a different place?'], 0.8);
+      if (other >= 0) this.trySay(other, 'theme-other', 0.8);
     }
   }
 
   // ---- dialogs -----------------------------------------------------------------------------------------------
   /**
-   * Speech bubbles: rare by design. Each video gets a budget of 1–5, at least 6 s apart, each kind at most
-   * once, and every chance to speak is a dice roll, so the same situation does not always produce a line.
+   * Race chatter: one line from one character about a race situation. Rare by design: a budget of 6–9 per video,
+   * at least 3.5 s apart, each situation at most twice and once per character, a dice roll every time, and only
+   * when no conversation is playing (chatter has the lowest priority). Finishing first outranks everything.
    */
-  private trySay(hero: number, kind: string, lines: string[], chance: number): boolean {
+  /**
+   * Smart Power Grid turns some race moments into a short exchange between two characters (actor, then the
+   * rival who reacts). Return null to keep the single line; manual Power Quest always does.
+   */
+  protected raceExchange(_kind: RaceTalkKind, _hero: number, _other: number, _pick: (n: number) => number): PlannedConversation | null {
+    return null;
+  }
+
+  /** the rival nearest to a ball on the track (any, including those already home), −1 if alone */
+  private nearestRival(hero: number): number {
+    const me = this.heroes[hero]?.body;
+    let best = -1;
+    let bd = Infinity;
+    for (const [i, h] of this.heroes.entries()) {
+      if (i === hero || !me) continue;
+      const d = Math.abs(h.body.y - me.y);
+      if (d < bd) [best, bd] = [i, d];
+    }
+    return best;
+  }
+
+  private trySay(hero: number, kind: RaceTalkKind, chance: number, other = -1): boolean {
     const t = this.time;
     const h = this.heroes[hero];
-    if (!h || h.arrived >= 0 || this.ceremonyStart >= 0) return false;
-    if (this.dialogBudget <= 0 || t - this.lastDialog < 6 || this.dialogKinds.has(kind)) return false;
+    const final = kind === 'first';
+    // the first finisher may still celebrate in the arena; nobody else talks once the ball is home or the calculation starts
+    if (!h || (!final && (h.arrived >= 0 || this.ceremonyStart >= 0))) return false;
+    const key = `${kind}|${hero}`;
+    if (!final && (this.dialogBudget <= 0 || t - this.lastDialog < 3.5 || this.dialogKinds.has(key) || (this.dialogKindCount.get(kind) ?? 0) >= 2 || this.talk.busy(t)))
+      return false;
     if (this.dialogRng.next() > chance) return false;
-    this.dialogBudget--;
+    const pick = (n: number) => this.dialogRng.int(0, n);
+    const rival = other >= 0 ? other : this.nearestRival(hero);
+    const conv = (rival >= 0 ? this.raceExchange(kind, hero, rival, pick) : null) ?? (kind === 'overtake' ? null : chatterConversation(this.cast[hero].key, kind, pick));
+    if (!(this.talkClosed ? this.talk.submitFinal(conv, t) : this.talk.submit(conv, t, 0))) return false;
+    if (!final) this.dialogBudget--;
     this.lastDialog = t;
-    this.dialogKinds.add(kind);
-    this.dialogs.push({ hero, text: lines[this.dialogRng.int(0, lines.length)], t });
+    this.dialogKinds.add(key);
+    this.dialogKindCount.set(kind, (this.dialogKindCount.get(kind) ?? 0) + 1);
+    this.chatter.push({ hero, kind, t, ...(conv && conv.lines.length > 1 ? { other: rival } : {}) });
     this.emit('cue', 0.35, 6 + hero);
     return true;
+  }
+
+  /**
+   * A book was read: hand the event (book, reader, target, result, shields) to the dialogue system. Called after
+   * the effect is applied, so talking never changes or delays it.
+   */
+  private sayBook(hi: number, book: string, target: number | undefined, outcome: BookOutcome, blockedBy: number[]): void {
+    const key = (i: number) => this.cast[i].key;
+    const ev = { book: book as Book['id'], actor: key(hi), target: target === undefined ? undefined : key(target), outcome, blockedBy: blockedBy.map(key) };
+    const conv = this.ceremonyStart >= 0 ? null : bookConversation(ev, new Set(this.cast.map((c) => c.key)), this.talk.recent, (n) => this.dialogRng.int(0, n));
+    const accepted = this.talk.submit(conv, this.time, this.talk.cfg.bookMaxDelay);
+    this.bookTalk.push({ t: this.time, ...ev, conv: conv?.id ?? null, accepted });
+    if (accepted) {
+      this.lastDialog = this.time;
+      this.emit('cue', 0.35, 6 + hi);
+    }
   }
 
   /** a racing ball that is on screen and matches `ok` (random among them), −1 if none */
@@ -1098,11 +1378,18 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         this.dialogRetry.set(key, t + 15);
       }
     };
+    // a lead change between two balls that are both on screen (Smart Power Grid only)
+    if (this.overtakeTalk) {
+      const old = this.raceLeader;
+      this.raceLeader = lead.i;
+      const prev = racing.find((r) => r.i === old);
+      if (old >= 0 && old !== lead.i && prev && lead.h.body.y - prev.h.body.y < H * 0.3 && this.pickSpeaker((i) => i === lead.i) >= 0) this.trySay(lead.i, 'overtake', 0.5, old);
+    }
     cond('behind', lead.h.body.y - last.h.body.y > H * 0.5, 1.2, () => {
-      if (this.pickSpeaker((i) => i === last.i) >= 0) this.trySay(last.i, 'behind', ['Hey, wait for me guys!', 'Guys? Wait up!'], 0.55);
+      if (this.pickSpeaker((i) => i === last.i) >= 0) this.trySay(last.i, 'behind', 0.6);
     });
     cond('ahead', lead.h.body.y - racing[1].h.body.y > H * 0.42, 1.2, () => {
-      if (this.pickSpeaker((i) => i === lead.i) >= 0) this.trySay(lead.i, 'ahead', ["I'm gonna reach the end, losers!", 'Catch me if you can!'], 0.55);
+      if (this.pickSpeaker((i) => i === lead.i) >= 0) this.trySay(lead.i, 'ahead', 0.6);
     });
     let pair: [number, number] | null = null;
     for (let a = 0; a < racing.length && !pair; a++)
@@ -1116,7 +1403,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       }
     cond('close', !!pair, 2, () => {
       const sp = this.pickSpeaker((i) => !!pair && pair.includes(i));
-      if (sp >= 0) this.trySay(sp, 'close', ['Get some space, guys!', 'Hey, personal space!'], 0.35);
+      if (sp >= 0) this.trySay(sp, 'close', 0.4);
     });
   }
 
@@ -1224,6 +1511,9 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     let outcome = 'done';
     let target: number | undefined;
     const vname = (i: number) => this.heroes[i].comp.name.toUpperCase();
+    const blockedBy: number[] = [];
+    // a book with no next fork to act on (Twins, Wings, Fortune near the end) has no effect to talk about
+    let idle = false;
     // hostile books: a Valhalla shield on the target blocks the book and is used up
     const blocked = (vi: number): boolean => {
       const v = this.heroes[vi];
@@ -1232,17 +1522,29 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       this.bookFx.push({ kind: 'blocked', hero: vi, book: bk, t });
       this.burst(v.body.x, v.body.y, '#ffd166', 30, 520, 6);
       this.emit('break', 0.7, 3);
+      blockedBy.push(vi);
       return true;
     };
     switch (bk.id) {
       case 'twins': {
-        if (!next) break;
+        if (!next) {
+          idle = true;
+          break;
+        }
         const L = next.lanes.length;
         const own = this.bookRng.int(0, L);
         const cl = (own + 1 + this.bookRng.int(0, L - 1)) % L;
         const side = b.x < (this.x0 + this.x1) / 2 ? 1 : -1;
         const x = Math.max(this.x0 + this.r + 12, Math.min(this.x1 - this.r - 12, b.x + side * this.r * 2.4));
-        const cb = this.spawnObject(this.p.objectType, this.r, x, b.y, { color: h.comp.color, team: h.comp.index, force: true, restitution: b.restitution, friction: b.friction, vx: b.vx, vy: b.vy });
+        const cb = this.spawnObject(this.p.objectType, this.r, x, b.y, {
+          color: h.comp.color,
+          team: h.comp.index,
+          force: true,
+          restitution: b.restitution,
+          friction: b.friction,
+          vx: b.vx,
+          vy: b.vy,
+        });
         if (!cb) {
           outcome = 'nothing';
           break;
@@ -1256,7 +1558,6 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         this.guides.set(cb, { fork: next.index, lane: cl });
         say = `${name} SPLITS IN TWO!`;
         sub = 'two balls, two skills at the next fork';
-        this.trySay(hi, 'twins', ['Double trouble!', 'Two of me!'], 0.5);
         break;
       }
       case 'theft': {
@@ -1297,15 +1598,16 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         this.emit('chain', 0.7, 2);
         say = `${name} STEALS FROM ${vname(best)}!`;
         sub = `${sk.name} changes hands`;
-        this.trySay(best, 'theft', ['Hey! Give it back!', 'Thief!'], 0.55);
         break;
       }
       case 'wings': {
-        if (!next) break;
+        if (!next) {
+          idle = true;
+          break;
+        }
         this.fly(b, (this.x0 + this.x1) / 2, next.topY - this.r - 30, 1.3, 160);
         say = `${name} TAKES FLIGHT!`;
         sub = 'straight to the next fork';
-        this.trySay(hi, 'wings', ['I can fly!', 'See you up front!'], 0.5);
         break;
       }
       case 'doom': {
@@ -1324,7 +1626,6 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         this.heroes[lead].doomUntil = t + 3;
         this.emit('break', 0.8, 1);
         sub = `${this.heroes[lead].comp.name} is cursed: heavy for 3 s`;
-        this.trySay(lead, 'doom', ['Why me?!', 'I feel so heavy...'], 0.55);
         break;
       }
       case 'valhalla': {
@@ -1335,7 +1636,10 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         break;
       }
       case 'fortune': {
-        if (!next) break;
+        if (!next) {
+          idle = true;
+          break;
+        }
         let lane = 0;
         next.lanes.forEach((ln, i) => {
           if (RARITY_RANK[ln.skill.rarity] > RARITY_RANK[next.lanes[lane].skill.rarity]) lane = i;
@@ -1392,7 +1696,6 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
         o.best = a.y;
         h.bestAt = o.bestAt = t;
         sub = `${h.comp.name} and ${o.comp.name} trade places`;
-        this.trySay(ahead, 'swap', ['No fair!', 'Hey, that was my spot!'], 0.55);
         break;
       }
       case 'chaos': {
@@ -1406,21 +1709,29 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
           hit++;
         }
         if (!hit) outcome = racing.length ? 'blocked' : 'nothing';
-        else {
-          const v = this.pickSpeaker((i) => racing.includes(i));
-          if (v >= 0) this.trySay(v, 'chaos', ['Whoa!', 'Who did that?!'], 0.5);
-        }
         say = `CHAOS FROM ${name}!`;
         sub = hit ? 'every rival is blasted' : 'no rival is affected';
         break;
       }
     }
     this.bookLog.push({ hero: hi, book: bk.id, t, target, outcome });
+    const talkOutcome: BookOutcome = idle || outcome === 'nothing' ? 'nothing' : outcome === 'haste' ? 'boost' : outcome === 'blocked' ? 'blocked' : 'done';
+    this.sayBook(hi, bk.id, target, talkOutcome, blockedBy);
     this.entEvent({ type: 'milestone', comps: [hi], intensity: 0.8, importance: 6, x: b.x, y: b.y, label: `say:${say}|${sub}` });
   }
 
   protected afterStep(): void {
     const t = this.time;
+    // dialogue: the next queued conversation; everything but finish-line talk stops when the results start
+    if (!this.talkClosed && this.ceremonyStart >= 0 && t >= this.ceremonyStart) {
+      this.talkClosed = true;
+      this.talk.close(t);
+    }
+    this.talk.update(t);
+    if (!this.goSaid && t >= GO_TIME + 1.3) {
+      this.goSaid = true;
+      this.trySay(this.dialogRng.int(0, this.heroes.length), 'go', 0.9);
+    }
     // zone entries (the leading ball)
     if (this.started && this.ceremonyStart < 0) {
       const lead = Math.max(...this.heroes.map((h) => h.body.y));
@@ -1558,9 +1869,13 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       return;
     }
     if (s.kind === 'book' && this.ceremonyStart < 0 && h.arrived < 0) {
-      if (h.books.has(s.tag)) return;
+      // a book is taken once: the first ball reads it and it disappears for everyone after
+      const spot = this.bookSpots[s.tag];
+      if (spot.takenBy >= 0 || h.books.has(s.tag)) return;
+      spot.takenBy = hi;
+      spot.takenAt = this.time;
       h.books.add(s.tag);
-      this.readBook(hi, this.bookSpots[s.tag]);
+      this.readBook(hi, spot);
       return;
     }
     if (s.kind === 'skill' && this.ceremonyStart < 0) {
@@ -1595,11 +1910,13 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     const snd = (['score', 'checkpoint', 'multiply', 'evolve', 'evolve'] as const)[rank];
     this.emit(snd, 0.5 + rank * 0.12, rank * 2 + hi);
     this.burst(x, y, RARITY_COLOR[s.rarity], 10 + rank * 8, 260 + rank * 90, 4 + rank);
+    if (s.rarity === 'legendary') this.trySay(hi, 'legendary', 0.45);
+    else if (isCurse(s)) this.trySay(hi, 'curse', 0.5);
     if (big) {
       this.burst(x, y, '#ffffff', 16, 520, 4);
       if (s.rarity === 'mythical') {
         this.emit('win', 0.6, 2);
-        this.trySay(hi, 'mythical', ['So shiny!', 'Mythical, baby!'], 0.6);
+        this.trySay(hi, 'mythical', 0.8);
       }
       this.entEvent({
         type: 'milestone',
@@ -1622,7 +1939,16 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       this.firstFinish = this.heroes.indexOf(h);
       this.emit('win', 0.6, 3);
       this.burst(h.body.x, h.body.y, '#ffd84d', 30, 560, 6);
-      this.entEvent({ type: 'milestone', comps: [this.firstFinish], intensity: 0.9, importance: 7, x: h.body.x, y: h.body.y, label: `say:${h.comp.name.toUpperCase()} FINISHES FIRST!|+${FIRST_FINISH_BONUS} power bonus` });
+      this.entEvent({
+        type: 'milestone',
+        comps: [this.firstFinish],
+        intensity: 0.9,
+        importance: 7,
+        x: h.body.x,
+        y: h.body.y,
+        label: `say:${h.comp.name.toUpperCase()} FINISHES FIRST!|+${FIRST_FINISH_BONUS} power bonus`,
+      });
+      this.trySay(this.firstFinish, 'first', 0.85);
     }
     if (this.arrivedCount === this.heroes.length) {
       this.entEvent({ type: 'milestone', intensity: 0.8, importance: 7, label: 'say:CALCULATION TIME!|who has the most power?' });
@@ -1666,14 +1992,27 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     this.ghosts.clear();
     const order = this.calcOrder;
     const results = order.map((ci) => ({ ci, ...calculate(this.powerIds(ci), this.p.startPower) }));
+    this.ceremonyEnd = this.planCeremony(results, at);
+    // champion (authoritative final power; ties are shared) and its MVP skill
+    const best = Math.max(...this.calc.map((c) => c.final));
+    this.champion = this.calc.filter((c) => c.final === best).map((c) => c.ci);
+    this.mvp = mvpSkill(this.powerIds(this.champion[0]), this.p.startPower);
+    this.scheduleCues();
+  }
+
+  /**
+   * Lays out the calculation from `at` (sets `calc`) and returns when it ends (the champion reveal). The scores are
+   * the `calculate` results passed in; only their timing is decided here: one competitor after another.
+   */
+  protected planCeremony(results: Array<{ ci: number; steps: CalcStep[]; final: number }>, at: number): number {
     // timing adapted to the actual skills: simple 0.8–1 s, important 1.5–2 s
     const fixed = results.length * (T_HEAD + T_FINAL + T_INSERT);
     const skillT = results.reduce((a, r) => a + r.steps.reduce((x, st) => x + (isImportant(st) ? T_IMPORTANT : T_SIMPLE), 0), 0);
     const avail = this.endSim - this.celebSeconds - at;
     let f = skillT > 0 ? (avail - fixed) / skillT : 1;
-    f = Math.max(0.89, Math.min(1.11, f));
+    f = Math.max(0.89, Math.min(1.25, f));
     let g = (avail - skillT * f) / fixed;
-    g = Math.max(0.8, Math.min(1.5, g));
+    g = Math.max(0.8, Math.min(1.9, g));
     this.revealScale = f;
     this.fixedScale = g;
     let t = at;
@@ -1695,15 +2034,10 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       t += T_INSERT * g;
       return { ci: r.ci, steps: r.steps, final: r.final, t0, headEnd, stepAt, stepDur, finalAt, insertAt, end: t };
     });
-    this.ceremonyEnd = t;
-    // champion (authoritative final power; ties are shared) and its MVP skill
-    const best = Math.max(...this.calc.map((c) => c.final));
-    this.champion = this.calc.filter((c) => c.final === best).map((c) => c.ci);
-    this.mvp = mvpSkill(this.powerIds(this.champion[0]), this.p.startPower);
-    this.scheduleCues();
+    return t;
   }
 
-  private scheduleCues(): void {
+  protected scheduleCues(): void {
     const cues: Cue[] = [];
     cues.push({ t: this.ceremonyStart, fn: () => this.emit('cue', 0.7, 5) });
     let leader: number[] = [];
@@ -1726,7 +2060,13 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
             else if (st.activation === 'conflict') this.emit('break', 0.8, 2);
             else this.emit((['score', 'score', 'checkpoint', 'evolve', 'evolve'] as const)[rank], 0.5 + rank * 0.1, k + rank * 3);
             // combos / conflicts are highlighted on the card row itself (an announcement would cover the card)
-            this.entEvent({ type: 'milestone', comps: [c.ci], intensity: st.activation === 'normal' ? 0.4 : 0.9, importance: st.activation === 'normal' ? 2 : 5, label: `calc-${st.activation}` });
+            this.entEvent({
+              type: 'milestone',
+              comps: [c.ci],
+              intensity: st.activation === 'normal' ? 0.4 : 0.9,
+              importance: st.activation === 'normal' ? 2 : 5,
+              label: `calc-${st.activation}`,
+            });
             if (st.activation !== 'normal') this.burst(this.camX, this.camY, st.activation === 'combo' ? '#ffd84d' : '#c77dff', 30, 600, 6);
           },
         });
@@ -1749,7 +2089,13 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
           this.emit('multiply', 0.7, c.ci);
           if (prev.length && !prev.includes(leader[0]) && leader.length === 1) {
             this.emit('cue', 0.9, 5);
-            this.entEvent({ type: 'milestone', comps: [c.ci], intensity: 1, importance: 8, label: `say:NEW LEADER: ${h.comp.name.toUpperCase()}!|${c.final.toLocaleString('en-US')} power` });
+            this.entEvent({
+              type: 'milestone',
+              comps: [c.ci],
+              intensity: 1,
+              importance: 8,
+              label: `say:NEW LEADER: ${h.comp.name.toUpperCase()}!|${c.final.toLocaleString('en-US')} power`,
+            });
           } else if (prev.length && leader.length > 1 && leader.includes(c.ci)) {
             this.entEvent({ type: 'milestone', comps: [c.ci], intensity: 1, importance: 8, label: `say:TIED FOR THE LEAD!|${c.final.toLocaleString('en-US')} power each` });
           } else this.entEvent({ type: 'milestone', comps: [c.ci], intensity: 0.5, importance: 3, label: 'calc-insert' });
@@ -1863,6 +2209,18 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     // books at the lane exits
     for (const sp of this.bookSpots) {
       const sz = this.r * 2.4;
+      // taken: a quick pop, then the spot is empty
+      if (sp.takenBy >= 0) {
+        const age = t - sp.takenAt;
+        if (age >= 0 && age < 0.35) {
+          const u = age / 0.35;
+          ctx.save();
+          ctx.globalAlpha = 1 - u;
+          drawBookIcon(ctx, sp.book, sp.x, sp.y - u * 30, sz * (1 + u * 0.6), 1);
+          ctx.restore();
+        }
+        continue;
+      }
       drawBookIcon(ctx, sp.book, sp.x, sp.y + 4 * Math.sin(t * 3 + sp.fork), sz, glow);
       const laneW = this.trackW / this.forks[sp.fork].lanes.length;
       ctx.font = `bold ${Math.round(Math.min(22, Math.max(16, laneW / 13)))}px Arial, sans-serif`;
@@ -2008,45 +2366,63 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     ctx.restore();
   }
 
-  /** speech bubbles: above the ball's name tag (below the ball when that would hide under the top panel) */
+  /**
+   * The speech bubble of the line being said (one at a time): above the speaker (below it when that would hide
+   * under the top panel). A speaker off screen gets the bubble pinned to the screen edge with a small portrait.
+   */
   private drawDialogs(ctx: CanvasRenderingContext2D, t: number): void {
-    const DUR = 2.6;
-    for (const d of this.dialogs) {
-      const age = t - d.t;
-      if (age < 0 || age > DUR) continue;
-      const h = this.heroes[d.hero];
-      const b = h.body;
-      const R = this.r;
-      ctx.save();
-      let fs = 30;
+    const d = this.talk.current(t);
+    if (!d) return;
+    const hi = this.cast.findIndex((c) => c.key === d.who);
+    const h = this.heroes[hi];
+    if (!h || !h.body.alive) return;
+    const b = h.body;
+    const R = this.r;
+    const age = t - d.start;
+    const left = d.end - t;
+    ctx.save();
+    const top = this.camY - this.height / 2;
+    const panel = this.landscape ? 110 : 140 + this.heroes.length * 70 + 40;
+    const screenY = b.y - top;
+    const off = screenY < panel - R || screenY > this.height - 40;
+    const face = off ? 30 : 0;
+    let fs = 30;
+    ctx.font = `bold ${fs}px Arial, sans-serif`;
+    let tw = ctx.measureText(d.text).width;
+    const maxW = this.trackW - 24 - face * 2;
+    if (tw + 40 > maxW) {
+      fs = Math.max(16, Math.floor((fs * (maxW - 40)) / tw));
       ctx.font = `bold ${fs}px Arial, sans-serif`;
-      let tw = ctx.measureText(d.text).width;
-      const maxW = this.trackW - 24;
-      if (tw + 40 > maxW) {
-        fs = Math.floor((fs * (maxW - 40)) / tw);
-        ctx.font = `bold ${fs}px Arial, sans-serif`;
-        tw = ctx.measureText(d.text).width;
-      }
-      const bw = tw + 40;
-      const bh = fs + 26;
-      const screenY = b.y - (this.camY - this.height / 2);
-      const panel = this.landscape ? 110 : 140 + this.heroes.length * 70 + 40;
-      const above = screenY - (R * 1.35 + 40 + bh) > panel;
-      const cy = above ? b.y - R * 1.35 - 40 - bh / 2 : b.y + R + 30 + bh / 2;
-      const cx = Math.max(this.x0 + bw / 2 + 4, Math.min(this.x1 - bw / 2 - 4, b.x));
-      const k = easeOutBack(Math.min(1, age / 0.22));
-      ctx.globalAlpha = Math.min(1, (DUR - age) / 0.3);
-      ctx.translate(cx, cy);
-      ctx.scale(k, k);
-      // bubble with a tail pointing at the ball
+      tw = ctx.measureText(d.text).width;
+    }
+    const bw = tw + 40 + face * 2;
+    const bh = Math.max(fs + 26, face * 2 + 8);
+    let cx: number;
+    let cy: number;
+    let above = true;
+    if (off) {
+      // pinned: under the top panel when the speaker is above the view, near the bottom when below it
+      cy = screenY < panel ? top + panel + bh / 2 + 12 : top + this.height - bh / 2 - 60;
+      cx = (this.x0 + this.x1) / 2;
+    } else {
+      above = screenY - (R * 1.8 + 44 + bh) > panel;
+      cy = above ? b.y - R * 1.8 - 44 - bh / 2 : b.y + R + 30 + bh / 2;
+      cx = Math.max(this.x0 + bw / 2 + 4, Math.min(this.x1 - bw / 2 - 4, b.x));
+    }
+    const k = easeOutBack(Math.min(1, age / 0.22));
+    ctx.globalAlpha = Math.max(0, Math.min(1, left / 0.25));
+    ctx.translate(cx, cy);
+    ctx.scale(k, k);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = h.comp.color;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.roundRect(-bw / 2, -bh / 2, bw, bh, bh / 2);
+    ctx.fill();
+    ctx.stroke();
+    if (!off) {
+      // tail pointing at the speaker
       const tx = Math.max(-bw / 2 + 22, Math.min(bw / 2 - 22, b.x - cx));
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = h.comp.color;
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.roundRect(-bw / 2, -bh / 2, bw, bh, bh / 2);
-      ctx.fill();
-      ctx.stroke();
       ctx.beginPath();
       if (above) {
         ctx.moveTo(tx - 12, bh / 2 - 3);
@@ -2059,31 +2435,57 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       }
       ctx.fill();
       ctx.stroke();
-      // cover the stroke where the tail meets the bubble
       ctx.fillRect(tx - 10, above ? bh / 2 - 6 : -bh / 2, 20, 6);
-      ctx.fillStyle = '#1a1033';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(d.text, 0, 2);
-      ctx.restore();
+    } else {
+      // who is talking: a small portrait at the bubble's start
+      drawCharacter(ctx, this.cast[hi], -bw / 2 + face + 4, 0, face - 4, { body: true, t, mood: d.mood, talk: 0.4 });
     }
+    ctx.fillStyle = '#1a1033';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(d.text, off ? face : 0, 2);
+    ctx.restore();
+  }
+
+  /** the face a hero shows right now: its line's mood, or how its race is going */
+  private moodNow(i: number, t: number): { mood?: Mood; talk: number } {
+    const h = this.heroes[i];
+    const d: ShownLine | null = this.talk.current(t);
+    if (d && d.who === this.cast[i].key) return { mood: d.mood, talk: t - d.start < Math.min(1.4, d.end - d.start - 0.3) ? 0.3 + 0.35 * Math.abs(Math.sin(t * 20)) : 0 };
+    if (h.doomUntil > t || h.slowUntil > t) return { mood: 'angry', talk: 0 };
+    if (this.ghosts.has(h.body) || this.flights.has(h.body)) return { mood: 'shock', talk: 0 };
+    if (h.hasteUntil > t) return { mood: 'happy', talk: 0 };
+    return { talk: 0 };
   }
 
   protected drawForeground(ctx: CanvasRenderingContext2D): void {
     const t = this.time;
-    // name tags on the balls during the course
+    // every ball is a character: face and costume, always upright
+    for (const [i, h] of this.heroes.entries()) {
+      const b = h.body;
+      if (!b.alive) continue;
+      const m = this.moodNow(i, t);
+      drawCharacter(ctx, this.cast[i], b.x, b.y, this.r, { t, mood: m.mood, talk: m.talk, lookX: Math.max(-1, Math.min(1, b.vx / 300)) });
+    }
+    for (const c of this.clones)
+      if (c.body.alive) drawCharacter(ctx, this.cast[c.owner], c.body.x, c.body.y, this.r, { t, mood: 'happy', lookX: Math.max(-1, Math.min(1, c.body.vx / 300)) });
+    // name tags (with the country flag) on the balls during the course
     if (this.ceremonyStart < 0 || t < this.ceremonyStart) {
       this.drawBookStatus(ctx, t);
-      for (const h of this.heroes) {
+      for (const [i, h] of this.heroes.entries()) {
         const b = h.body;
         ctx.font = 'bold 24px Arial, sans-serif';
-        ctx.textAlign = 'center';
+        const tw = ctx.measureText(h.comp.name).width;
+        const ty = b.y - this.r * 1.8 - 8;
+        const fx = b.x - tw / 2 - 4 - 13;
+        drawFlag(ctx, this.cast[i].country, fx, ty - 11, 24);
+        ctx.textAlign = 'left';
         ctx.textBaseline = 'bottom';
         ctx.lineWidth = 5;
         ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-        ctx.strokeText(h.comp.name, b.x, b.y - this.r * 1.35 - 6);
+        ctx.strokeText(h.comp.name, b.x - tw / 2 + 4, ty);
         ctx.fillStyle = h.comp.color;
-        ctx.fillText(h.comp.name, b.x, b.y - this.r * 1.35 - 6);
+        ctx.fillText(h.comp.name, b.x - tw / 2 + 4, ty);
       }
       // collection pop-ups next to the ball
       for (const pu of this.popups) {
@@ -2094,6 +2496,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       }
       this.drawDialogs(ctx, t);
     }
+    if (this.debugPhysics) this.drawPhysicsDebug(ctx);
     // screen-space panels (the template camera has no zoom: one world unit = one design pixel)
     ctx.save();
     ctx.translate(this.camX - this.width / 2, this.camY - this.height / 2);
@@ -2170,9 +2573,9 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       ctx.lineWidth = 5;
       ctx.strokeStyle = 'rgba(0,0,0,0.7)';
       const label = `${this.heroes[c.owner].comp.name} 2×`;
-      ctx.strokeText(label, b.x, b.y - this.r * 1.35 - 6);
+      ctx.strokeText(label, b.x, b.y - this.r * 1.8 - 8);
       ctx.fillStyle = col;
-      ctx.fillText(label, b.x, b.y - this.r * 1.35 - 6);
+      ctx.fillText(label, b.x, b.y - this.r * 1.8 - 8);
     }
     // one-off effects
     for (const fx of this.bookFx) {
@@ -2233,7 +2636,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   }
 
   /** collected-skill inventory: top strip (portrait) or left panel (landscape); power stays hidden (Mystery Power) */
-  private drawInventory(ctx: CanvasRenderingContext2D, t: number): void {
+  protected drawInventory(ctx: CanvasRenderingContext2D, t: number): void {
     const n = this.heroes.length;
     const land = this.landscape;
     const icon = land ? 46 : 52;
@@ -2248,11 +2651,9 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     ctx.fill();
     for (const [i, h] of this.heroes.entries()) {
       const y = y0 + i * rowH + rowH / 2;
+      drawCharacter(ctx, this.cast[i], x0 + 34, y + 4, 17, { body: true, t });
       ctx.fillStyle = h.comp.color;
-      ctx.beginPath();
-      ctx.arc(x0 + 34, y, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.font = 'bold 28px Arial, sans-serif';
+      ctx.font = `bold ${land ? 25 : 28}px Arial, sans-serif`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(h.comp.name, x0 + 62, y);
@@ -2360,7 +2761,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     return true;
   }
 
-  private drawCeremony(ctx: CanvasRenderingContext2D, t: number): void {
+  protected drawCeremony(ctx: CanvasRenderingContext2D, t: number): void {
     const W = this.width;
     const H = this.height;
     const land = this.landscape;
@@ -2395,14 +2796,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     ctx.fill();
     ctx.stroke();
     // header: ball, name, count, start → running power
-    ctx.fillStyle = h.comp.color;
-    ctx.beginPath();
-    ctx.arc(cardX + 70, cardY + head / 2, 44, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.35)';
-    ctx.beginPath();
-    ctx.arc(cardX + 56, cardY + head / 2 - 14, 14, 0, Math.PI * 2);
-    ctx.fill();
+    drawCharacter(ctx, this.cast[cur.ci], cardX + 70, cardY + head / 2 + 10, 40, { body: true, t });
     ctx.textAlign = 'left';
     ctx.font = 'bold 56px Arial, sans-serif';
     ctx.fillStyle = h.comp.color;
@@ -2445,7 +2839,14 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       const special = st.activation !== 'normal';
       const active = t < at + cur.stepDur[k];
       if (special || active) {
-        ctx.fillStyle = st.activation === 'combo' ? 'rgba(255,216,77,0.16)' : st.activation === 'conflict' ? 'rgba(199,125,255,0.18)' : st.activation === 'warded' ? 'rgba(61,220,132,0.16)' : 'rgba(255,255,255,0.07)';
+        ctx.fillStyle =
+          st.activation === 'combo'
+            ? 'rgba(255,216,77,0.16)'
+            : st.activation === 'conflict'
+              ? 'rgba(199,125,255,0.18)'
+              : st.activation === 'warded'
+                ? 'rgba(61,220,132,0.16)'
+                : 'rgba(255,255,255,0.07)';
         ctx.beginPath();
         ctx.roundRect(cardX + 16, y - rowH / 2 + 4, cardW - 32, rowH - 8, 14);
         ctx.fill();
@@ -2524,10 +2925,8 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       ctx.fillStyle = e.rank === 1 ? '#ffd84d' : '#ffffff';
       ctx.textAlign = 'left';
       ctx.fillText(e.power === null ? '–' : `#${e.rank}`, x + 18, yy);
+      drawCharacter(ctx, this.cast[e.ci], x + 112, yy + 4, 19, { body: true, t, mood: e.rank === 1 && e.power !== null ? 'happy' : undefined });
       ctx.fillStyle = h.comp.color;
-      ctx.beginPath();
-      ctx.arc(x + 112, yy, 20, 0, Math.PI * 2);
-      ctx.fill();
       ctx.font = 'bold 32px Arial, sans-serif';
       ctx.fillText(h.comp.name, x + 144, yy);
       ctx.textAlign = 'right';
@@ -2538,7 +2937,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     void n;
   }
 
-  private drawCelebration(ctx: CanvasRenderingContext2D, t: number): void {
+  protected drawCelebration(ctx: CanvasRenderingContext2D, t: number): void {
     const W = this.width;
     const H = this.height;
     const land = this.landscape;
@@ -2563,14 +2962,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     ctx.arc(0, 0, glowR, 0, Math.PI * 2);
     ctx.fill();
     drawTrophy(ctx, 0, -40, 1.25);
-    ctx.fillStyle = champ.comp.color;
-    ctx.beginPath();
-    ctx.arc(0, 62, 46, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.4)';
-    ctx.beginPath();
-    ctx.arc(-14, 48, 14, 0, Math.PI * 2);
-    ctx.fill();
+    drawCharacter(ctx, this.cast[this.champion[0]], 0, 74, 48, { body: true, t, mood: 'happy', props: true });
     ctx.restore();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -2617,7 +3009,13 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       ctx.fillStyle = '#7dffb0';
       fitText(ctx, `+${m.immediate.toLocaleString('en-US')} power when applied`, mx + 190, my + 196, mw - 220);
       ctx.fillStyle = '#ffd84d';
-      fitText(ctx, `+${m.contribution.toLocaleString('en-US')} of the final score (without it: ${(top.final - m.contribution).toLocaleString('en-US')})`, mx + 190, my + 240, mw - 220);
+      fitText(
+        ctx,
+        `+${m.contribution.toLocaleString('en-US')} of the final score (without it: ${(top.final - m.contribution).toLocaleString('en-US')})`,
+        mx + 190,
+        my + 240,
+        mw - 220,
+      );
     } else {
       ctx.font = '600 30px Arial, sans-serif';
       ctx.fillStyle = '#ffffff';
@@ -2635,7 +3033,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   }
 }
 
-function fitText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, maxW: number): void {
+export function fitText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, maxW: number): void {
   const w = ctx.measureText(text).width;
   if (w <= maxW || w <= 0) {
     ctx.fillText(text, x, y);
@@ -2649,7 +3047,7 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, x: number, y: numb
   ctx.font = font;
 }
 
-function drawTrophy(ctx: CanvasRenderingContext2D, x: number, y: number, k: number): void {
+export function drawTrophy(ctx: CanvasRenderingContext2D, x: number, y: number, k: number): void {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(k, k);

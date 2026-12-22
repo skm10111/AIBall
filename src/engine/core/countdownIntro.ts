@@ -27,6 +27,16 @@ interface CompetitorView {
   competitors?: Array<{ name: string; color: string; bodies: Array<{ x: number; y: number; boundR: number; alive: boolean }> }>;
 }
 
+/**
+ * An optional scene a competition plays before its countdown (e.g. characters talking). It is drawn over the
+ * whole frame in design pixels while the competition stays frozen, and brings its own sounds (prelude time).
+ */
+export interface Prelude {
+  readonly seconds: number;
+  draw(ctx: CanvasRenderingContext2D, t: number, assets?: RenderAssets): void;
+  sounds(): SoundEvent[];
+}
+
 export interface PickOption {
   label: string;
   color: string;
@@ -42,9 +52,12 @@ export class CountdownIntro implements Simulation {
   readonly template: TemplateId;
   stepIndex = 0;
   private own: SoundEvent[] = [];
-  /** intro length in steps and seconds */
+  /** intro length (prelude + countdown) in steps and seconds */
   readonly introSteps: number;
   readonly introSeconds: number;
+  /** steps of the prelude scene before the countdown (0 = none) */
+  readonly preludeSteps: number;
+  private readonly prelude: Prelude | null;
 
   constructor(
     /** the wrapped competition */
@@ -54,9 +67,13 @@ export class CountdownIntro implements Simulation {
     introSeconds = COUNTDOWN_SECONDS,
   ) {
     this.template = inner.template;
-    this.introSteps = Math.max(1, Math.round(introSeconds * PHYSICS_HZ));
+    const pre = (inner as unknown as { prelude?: Prelude | null }).prelude ?? null;
+    this.prelude = pre && pre.seconds > 0 ? pre : null;
+    this.preludeSteps = this.prelude ? Math.round(this.prelude.seconds * PHYSICS_HZ) : 0;
+    this.introSteps = this.preludeSteps + Math.max(1, Math.round(introSeconds * PHYSICS_HZ));
     this.introSeconds = this.introSteps / PHYSICS_HZ;
-    this.beep(0, 3);
+    if (this.prelude) this.own.push(...this.prelude.sounds().filter((e) => e.time < this.preludeSteps / PHYSICS_HZ));
+    this.beep(this.preludeSteps / PHYSICS_HZ, 3);
     // the wrapped simulation is frozen during the countdown, so its spawn pop-in would stay at its
     // first (small) size: show the starting objects at full size (visual only)
     type WithObjs = { objs?: Array<{ pop: number }>; sub?: WithObjs };
@@ -85,9 +102,9 @@ export class CountdownIntro implements Simulation {
     this.own.push({ type: 'cue', time: at, intensity: n > 0 ? 0.8 : 0.9, variant: n > 0 ? 5 - n : 5 });
   }
 
-  /** step at which beat k (0..3) starts; beat 3 = GO */
+  /** step at which beat k (0..3) starts; beat 3 = GO (after the prelude) */
   private beatStep(k: number): number {
-    return Math.round((k * this.introSteps) / 3);
+    return this.preludeSteps + Math.round((k * (this.introSteps - this.preludeSteps)) / 3);
   }
 
   step(): void {
@@ -121,6 +138,10 @@ export class CountdownIntro implements Simulation {
 
   /** The arena with a bobbing name tag over every racer (the opening camera move is the director's). */
   drawWorld(ctx: CanvasRenderingContext2D, assets: RenderAssets): void {
+    if (this.prelude && this.stepIndex < this.preludeSteps) {
+      this.prelude.draw(ctx, this.time, assets);
+      return;
+    }
     this.inner.drawWorld(ctx, assets);
     const view = this.view();
     const alpha = 1 - clamp01((this.time - this.introSeconds) / TAG_TAIL);
@@ -185,13 +206,22 @@ export class CountdownIntro implements Simulation {
   }
 
   hud(): HudData | null {
+    // during the prelude no overlay at all (an invisible pick strip also keeps the intro text away)
+    if (this.stepIndex < this.preludeSteps) return { pick: { title: '', options: [], count: 3, phase: 0, alpha: 0, t: 0 } };
     if (this.stepIndex < this.introSteps) {
       let k = 0;
       while (k < 2 && this.stepIndex >= this.beatStep(k + 1)) k++;
       const a = this.beatStep(k);
       const b = this.beatStep(k + 1);
       return {
-        pick: { title: this.title, options: this.options, count: 3 - k, phase: (this.stepIndex - a) / Math.max(1, b - a), alpha: 1, t: this.stepIndex / PHYSICS_HZ },
+        pick: {
+          title: this.title,
+          options: this.options,
+          count: 3 - k,
+          phase: (this.stepIndex - a) / Math.max(1, b - a),
+          alpha: 1,
+          t: (this.stepIndex - this.preludeSteps) / PHYSICS_HZ,
+        },
       };
     }
     const h = this.inner.hud?.() ?? null;
