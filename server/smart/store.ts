@@ -18,11 +18,13 @@ import type { MemoryProposals, MemoryState } from '../../src/smart/memory/types'
 import {
   CHAR_KEYS,
   DEFAULT_SMART_SETTINGS,
+  CLASSIC_FORMAT,
   type CharacterProfile,
   type CharKey,
   type Cliffhanger,
   type DialogueUsage,
   type EpisodeEnding,
+  type EpisodeFormat,
   type EpisodeRecord,
   type EpisodeScript,
   type RaceOutcome,
@@ -67,9 +69,19 @@ export interface Draft {
   /** race seed (frozen with the result) */
   seed: number;
   aspect: SmartSettings['aspect'];
+  /** where this episode tells its story, and its opening title (absent in older drafts: before the race, no title) */
+  format?: EpisodeFormat;
   outcome: RaceOutcome | null;
   /** simulation facts used to validate the rendered video */
-  race: { resultTime: number; videoSeconds: number; duration: number; sceneLines: number } | null;
+  race: {
+    resultTime: number;
+    videoSeconds: number;
+    duration: number;
+    sceneLines: number;
+    /** the opening hook clip and the hook types it avoided (frozen at simulation, so the render picks the same) */
+    hook?: { type: string; caption: string } | null;
+    recentHooks?: string[];
+  } | null;
   ending: EpisodeEnding | null;
   endingApproved: boolean;
   render: DraftRender | null;
@@ -79,6 +91,8 @@ export interface Draft {
   /** memory changes suggested by this episode (reviewed with the ending; applied at commit) */
   proposals?: MemoryProposals | null;
 }
+
+export const formatOf = (d: Pick<Draft, 'format'>): EpisodeFormat => d.format ?? CLASSIC_FORMAT;
 
 export function emptyUsage(): DialogueUsage {
   return { lines: {}, episodes: [] };
@@ -113,7 +127,12 @@ export function complete(u: Universe): Universe {
   u.memory = completeMemoryState(u.memory);
   u.version = UNIVERSE_VERSION;
   u.usage = { ...emptyUsage(), ...(u.usage ?? {}) };
-  u.settings = { ...DEFAULT_SMART_SETTINGS, ...(u.settings ?? {}), weights: { ...DEFAULT_SMART_SETTINGS.weights, ...(u.settings?.weights ?? {}) } };
+  u.settings = {
+    ...DEFAULT_SMART_SETTINGS,
+    ...(u.settings ?? {}),
+    weights: { ...DEFAULT_SMART_SETTINGS.weights, ...(u.settings?.weights ?? {}) },
+    format: { ...DEFAULT_SMART_SETTINGS.format, ...(u.settings?.format ?? {}) },
+  };
   return u;
 }
 

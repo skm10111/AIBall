@@ -1,5 +1,6 @@
 import type { SoundType } from '../../types/simulation';
 import { Rng } from '../../utils/random';
+import { SFX_BASE, SFX_COUNT, synthSfx } from './sfx';
 
 /**
  * Original procedurally synthesized sound effects (no third-party samples). The same function produces
@@ -346,6 +347,8 @@ function addTone(out: Float32Array, sr: number, start: number, f: number, amp: n
  * (bright rising arpeggio when the winner crosses).
  */
 function synthCue(sr: number, v: number): Float32Array {
+  if (v >= SFX_BASE) return synthSfx(sr, v - SFX_BASE);
+  if (v >= MUSIC_BASE) return synthMusicBar(sr, v - MUSIC_BASE);
   if (v <= 4) {
     const len = Math.floor(sr * 0.5);
     const out = new Float32Array(len);
@@ -465,6 +468,76 @@ function synthType(sr: number, variant: number): Float32Array {
   return out;
 }
 
+// ---- background music --------------------------------------------------------------------------------------
+/**
+ * Background music for the talking parts of an episode (opening scene, ending): one bar per cue event
+ * (variants MUSIC_BASE …). Composed here in code from plain sine tones, so it is original and copyright-free:
+ * a soft pad chord, a bass note on beats 1 and 3 and a quiet plucked arpeggio. 100 BPM, one bar = MUSIC_BAR s.
+ * Bars 0–3: the opening (calm, curious: C – Am – F – G); bars 4–7: the ending (warm: F – G – Em – Am → C lift).
+ * The mixer ducks the music under every other sound (see mixStereo), so lines and effects stay clear.
+ */
+export const MUSIC_BASE = 11;
+export const MUSIC_BARS = 8;
+export const MUSIC_BAR = 2.4;
+/** music cue variant of bar k of the opening (0) or ending (1) loop */
+export const musicVariant = (part: 0 | 1, k: number) => MUSIC_BASE + part * 4 + (((k % 4) + 4) % 4);
+export const isMusic = (e: { type: string; variant: number }) => e.type === 'cue' && e.variant >= MUSIC_BASE && e.variant < MUSIC_BASE + MUSIC_BARS;
+
+// chords as MIDI notes (root in the bass octave, then the pad voicing)
+const MUSIC_CHORDS: Array<{ bass: number; pad: number[] }> = [
+  { bass: 48, pad: [60, 64, 67, 71] }, // Cmaj7
+  { bass: 45, pad: [60, 64, 69, 72] }, // Am
+  { bass: 41, pad: [60, 65, 69, 72] }, // F
+  { bass: 43, pad: [59, 62, 67, 74] }, // G
+  { bass: 41, pad: [57, 60, 65, 69] }, // F
+  { bass: 43, pad: [59, 62, 67, 71] }, // G
+  { bass: 40, pad: [59, 64, 67, 71] }, // Em
+  { bass: 45, pad: [60, 64, 69, 76] }, // Am (add9 feel)
+];
+
+function synthMusicBar(sr: number, k: number): Float32Array {
+  const bar = MUSIC_BAR;
+  const tail = 0.9;
+  const len = Math.floor(sr * (bar + tail));
+  const out = new Float32Array(len);
+  const ch = MUSIC_CHORDS[((k % MUSIC_CHORDS.length) + MUSIC_CHORDS.length) % MUSIC_CHORDS.length];
+  const ending = k >= 4;
+  // pad: two slightly detuned sines per note, slow swell, held through the bar, released in the tail
+  for (const m of ch.pad) {
+    const f = midiToHz(m);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const env = t < 0.35 ? t / 0.35 : t < bar ? 1 : Math.max(0, 1 - (t - bar) / tail);
+      const w = Math.sin(2 * Math.PI * f * t) + 0.6 * Math.sin(2 * Math.PI * f * 1.003 * t + 1.3);
+      out[i] += 0.028 * env * env * w;
+    }
+  }
+  // bass on beats 1 and 3 (round, low)
+  const beat = bar / 4;
+  addTone(out, sr, 0, midiToHz(ch.bass), 0.16, 0.5, 0.01);
+  addTone(out, sr, beat * 2, midiToHz(ch.bass), 0.12, 0.45, 0.01);
+  // plucked arpeggio on the eighths, quiet; the ending one climbs a little higher
+  const notes = [...ch.pad, ch.pad[1] + 12, ch.pad[2] + 12];
+  const pattern = ending ? [0, 2, 4, 5, 3, 4, 2, 5] : [0, 2, 1, 3, 2, 4, 1, 3];
+  pattern.forEach((p, j) => addTone(out, sr, j * (beat / 2), midiToHz(notes[p] + 12), j % 2 ? 0.035 : 0.05, 0.22, 0.004));
+  // a soft brush on beats 2 and 4 in the ending (a gentle groove)
+  if (ending) {
+    const rng = new Rng(900 + k);
+    for (const b of [1, 3]) {
+      const s0 = Math.floor(b * beat * sr);
+      let hp = 0;
+      let prev = 0;
+      for (let i = 0; i < Math.floor(0.12 * sr) && s0 + i < len; i++) {
+        const n = rng.next() * 2 - 1;
+        hp = 0.7 * (hp + n - prev);
+        prev = n;
+        out[s0 + i] += 0.03 * hp * envelope(i / sr, 0.002, 0.04);
+      }
+    }
+  }
+  return out;
+}
+
 const VARIANTS: Record<SoundType, number> = {
   collision: PENTA.length,
   multiply: 5,
@@ -480,7 +553,8 @@ const VARIANTS: Record<SoundType, number> = {
   chain: 6,
   break: 3,
   win: 1,
-  cue: 11,
+  // ticks and show cues, music bars, story effects (sfx.ts)
+  cue: SFX_BASE + SFX_COUNT,
   type: 4,
 };
 

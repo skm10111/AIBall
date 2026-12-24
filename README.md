@@ -491,6 +491,45 @@ The **Character Universe** card on the Smart Power Grid page gives Rex, Carlos, 
 - **Preview (dev):** `npx tsx scripts/smart-preview.ts <scratchDir> [--episodes=N] [--seed=S] [--video] [--res=720]` plays N episodes in an isolated new folder (its own store and output; never `data/` or Drive) and saves frames, plus an MP4 with `--video`, of the last one.
 - **Page layout:** tabs for *Create episode* (workflow, with season standings and the open cliffhanger beside it), *Episodes*, *Characters & memory* and *Settings*. Open it directly at `http://localhost:5180/#smart`.
 - **Reset episodes** (Episodes tab): *Reset everything*, or *Keep up to an episode* (e.g. keep 1–12 and remove 13–14). It previews what goes and asks you to type a confirmation. Stats, cliffhangers, dialogue history and character memories return to how they were after the kept episode, and the next video becomes episode N + 1. Before anything changes, a backup goes to `data/smart/reset-backup-<time>/`: the universe, the draft, and the removed episodes' videos (moved, not deleted). Videos on Google Drive are not touched; profiles, settings and anything added by hand stay. Each commit saves `data/smart/snapshots/before-<episode>.json`, which makes the reset exact. Episodes made before snapshots existed are reset approximately (relationship scores and joke counts stay).
+
+### Where the story is told, opening title, sound effects (V3.3)
+
+Three switches on the **Create episode** panel (the default for new episodes) and on the script page (this episode only):
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **Story at the start** | off | The conversation before the countdown. Off: the race starts right after the hook clip. |
+| **Story in the middle** | on | At 42–60 % of the course the track disappears and everybody falls. A moving black hole swallows them, they talk for 10 s in the break room with a countdown, and the hole throws them back. Adds 14 s. |
+| **Opening title** | on | Text over the first 2 seconds of the video, one row per sentence. Editable; default "4 Players. Random Powers. Only ONE Can Win!". |
+
+- **The race does not change.** It is frozen during the break, so positions, skills, power and the winner are the same as without it.
+- **What is said in the break room:** if the start story is off, the episode's story is told here (a bet keeps its offer and its penalty). If it is on, they react to the race so far: the leader boasts, the last one has an excuse. Sometimes a dog or cat from the profiles comes to cheer. The lines are written after the simulation, because only then the standings are known. You can edit them on the ending page; they must fit the 10 seconds.
+- **Both off:** nobody mentions the story on the track or in the ending.
+- The story switches are frozen with the race (use **Regenerate race** to change them). The title can change until the render starts.
+- **Sound effects:** `laugh` and `big laugh` (a crowd, after a punchline), `dog` and `cat` (when a pet is mentioned). They are set automatically and can be changed per line. On the track the crowd laughs at a comeback, at most every 9 seconds. All of them are synthesized in `src/engine/audio/sfx.ts`, so there is no copyright.
+- **New lines** go into the `break.hole`, `break.lead`, `break.last`, `pet.say` and `pet.reply` sections of `src/smart/voices/<character>.ts`.
+- **Preview:** `npx tsx scripts/smart-preview.ts <scratchDir> --story=start|middle|both|none`.
+
+### Smart Power Grid V3 (hook, camera, moving board, music)
+
+These apply to new renders only. Episodes already published (1 and 2) are not changed or re-rendered.
+
+- **Hook director:** every video opens with a **3-second clip of a fun race moment**: a close-up that follows one character, lit by a spotlight from the top. Nothing is written on it except what the characters say (no board, banners, names or power numbers), then a white flash into the episode. It picks a free fall, a book (theft, curse, swap, blast, flight), a pile-up, an overtake, a legendary skill or the first finish, and prefers a moment with a line of dialogue in it. The final calculation is never used, so the clip does not give away the result.
+
+  **No repeats:** each moment has a type, for example `free-fall`, `book-theft`, `book-wings`, `overtake`, `skill-legendary` or `first-finish`. Every episode saves the type it used, and the next **12 episodes** skip that type. If every moment in a race was used recently, the type used longest ago is picked. After 12 episodes a type can come back. Episodes 1–2 have no hook, so they don't count. The list is saved when the race is simulated, so the render picks the same clip.
+- **Camera director (race only):**
+  - a character saying a line gets a close-up, and when the other one replies the camera pans to them;
+  - a speaker far ahead or far behind gets a tighter close-up;
+  - big moments (a flight, a free fall, a book read, a legendary skill, the first finish) get a close-up and can cut into a line;
+  - each shot is held at least 1.2 s, and the camera goes back to the wide shot in between and before the arena.
+
+  The board, banners and arena are never zoomed. It changes only the drawing, never the race.
+- **Moving calculation board:** the arena cards stand in power order (rows on 9:16, columns on 16:9). A card **slides to its new place** whenever the ranking changes, with a ▲ / ▼ arrow. Each card lists **every step applied so far** (skill, name, real ± change), so the whole calculation stays on screen.
+- **Background music:** a soft loop plays under the opening conversation and the ending, but not during the race or the arena. It is composed in code (pad chords, bass, plucked arpeggio), so it is original and has no copyright. It is mixed apart from everything else and **ducked to 30 % whenever a line, keystroke or effect sounds**, and it never changes how loud the effects are.
+- **Story thread:** the opening, the race and the ending are one story. The focus character opens, another one offers a **bet** (*“Win today and tacos are on me. All week!”*), names the penalty, and the focus accepts. During the race the two talk about that same bet, and after the result one of them pays. There are 20 bets (`src/smart/library/bets.ts`); a bet is not used again within the dialogue cooldown (20 episodes). Promises, birthdays, running jokes and hand-made events keep their own openings. If you edit the offer or the penalty line, the bet is dropped from the race and the ending too. ↻ on the offer, the penalty or the deal swaps the whole bet; on the question it only changes the wording.
+- **Character voices:** every character has their own file with about 320 lines: `src/smart/voices/rex.ts`, `carlos.ts`, `robin.ts` and `joye.ts`. It is plain text, one line per row under a `# section` heading; start a row with `[angry]` (or another emotion) to set the face. The topics are food, money, love, family, training, luck, fame and excuses. About a third of these episodes use a bet; the others are an **argument on one topic**: the focus opens, another one answers on that topic, the focus doubles down, then somebody interrupts with nonsense and gets roasted, or the two roast each other. The race lines and the ending stay on the same topic. A new character's lines are one new file listed in `voices/index.ts`; the character also needs a look and a profile. Normal Power Quest keeps its own lines.
+- **No dead air:** replies follow at once, and the ending scenes share their time by the length of their lines.
+- **Preview** also saves the hook frames and a few close-ups (`00-hook-*`, `07-zoom-*`) and prints the chosen hook and the close-ups.
 - **Fresh start (2026-12-22):** the first episode's data was cleared. The previous `universe.json`, draft and video are kept in `data/smart/reset-backup-2026-12-22T09-43-34-624Z/`. Profiles and settings were kept.
 
 ## 8. Google Drive setup (optional)

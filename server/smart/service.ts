@@ -34,11 +34,13 @@ import {
   EMOTION_ACTION,
   EMOTION_MOOD,
   LINE_SOUNDS,
+  TITLE_MAX,
   ACTIONS,
   type CharacterProfile,
   type CharKey,
   type Cliffhanger,
   type EpisodeEnding,
+  type EpisodeFormat,
   type EpisodeRecord,
   type EpisodeScript,
   type ScriptLine,
@@ -51,7 +53,11 @@ import type { ProbeResult } from '../ffmpeg/ffmpeg';
 import type { RenderJob } from '../rendering/jobs';
 import type { UploadJob } from '../google-drive/uploads';
 import type { SimulatedEpisode } from './simulate';
-import { SmartStore, type Draft, type Universe } from './store';
+import { formatOf, SmartStore, type Draft, type Universe } from './store';
+import { breakLinesSeconds, generateBreak } from '../../src/smart/engine/breakRoom';
+import { BREAK_LINES_SECONDS } from '../../src/smart/engine/breakTiming';
+import { addLineSounds } from '../../src/smart/engine/sfx';
+import { HOOK_MEMORY } from '../../src/simulations/smart-power-grid/hookDirector';
 import { rollbackUniverse, snapshotFits } from './rollback';
 
 export const SMART_FOLDER = 'smart-power-grid';
@@ -79,6 +85,13 @@ export class SmartError extends Error {
   ) {
     super(message);
   }
+}
+
+/** a story format with only valid changes applied */
+function mergeFormat(cur: EpisodeFormat, patch: Partial<EpisodeFormat>): EpisodeFormat {
+  const flag = (v: unknown, def: boolean) => (typeof v === 'boolean' ? v : def);
+  const text = typeof patch.titleText === 'string' ? patch.titleText.replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX) : cur.titleText;
+  return { startStory: flag(patch.startStory, cur.startStory), midStory: flag(patch.midStory, cur.midStory), title: flag(patch.title, cur.title), titleText: text };
 }
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
@@ -239,6 +252,7 @@ export class SmartService {
       scriptApproved: false,
       seed,
       aspect: u.settings.aspect,
+      format: { ...u.settings.format },
       outcome: null,
       race: null,
       ending: null,
@@ -247,6 +261,21 @@ export class SmartService {
       completedEpisodeId: '',
       nonce: 0,
     };
+  }
+
+  /**
+   * where the story is told and the opening title. The story options change the timeline, so they are frozen with the
+   * race; the title is only drawn on top and can change until the render starts.
+   */
+  updateFormat(patch: Partial<EpisodeFormat>): Draft {
+    const d = this.draftOrThrow();
+    if (d.stage === 'rendering') throw new SmartError('The episode is rendering.');
+    const cur = formatOf(d);
+    const next = mergeFormat(cur, patch);
+    if (d.outcome && (next.startStory !== cur.startStory || next.midStory !== cur.midStory))
+      throw new SmartError('The race is already simulated with this story placement. Use Regenerate Race to change it.');
+    d.format = next;
+    return this.saveDraft(d);
   }
 
   /** saves an edited script (text, speakers, emotions, order, added / removed lines, hook) */
@@ -313,7 +342,7 @@ export class SmartService {
     if (!d.script) throw new SmartError('Generate a script first.');
     const errs = validateEpisodeText(d.script);
     if (d.script.lines.some((l) => !l.text.trim())) errs.push('Every line needs text (remove empty lines).');
-    if (d.script.seconds > 30) errs.push(`The opening is ${d.script.seconds.toFixed(1)} s; keep it under 30 s (10–15 s is best).`);
+    if (formatOf(d).startStory && d.script.seconds > 30) errs.push(`The opening is ${d.script.seconds.toFixed(1)} s; keep it under 30 s (10–15 s is best).`);
     errs.push(...this.continuity(this.store.read(), d, false));
     if (errs.length) throw new SmartError(errs.join(' '));
     d.scriptApproved = true;
@@ -331,14 +360,17 @@ export class SmartService {
     this.busy = 'simulating the race';
     this.notify();
     try {
-      const duration = episodeDuration(d.script.seconds);
+      const format = formatOf(d);
+      const duration = episodeDuration(d.script.seconds, format);
       const placeholder = this.placeholderEnding(d);
-      const sim = await this.deps.simulate(buildSpec(d.episode, d.script, placeholder), d.seed, d.aspect, duration);
-      if (sim.sceneLines < d.script.lines.filter((l) => l.text.trim()).length) throw new SmartError('The opening did not fit the episode. Shorten it and try again.');
+      const recentHooks = this.recentHooks(this.store.read());
+      const sim = await this.deps.simulate(buildSpec(d.episode, d.script, placeholder, recentHooks, format), d.seed, d.aspect, duration);
+      if (format.startStory && sim.sceneLines < d.script.lines.filter((l) => l.text.trim()).length)
+        throw new SmartError('The opening did not fit the episode. Shorten it and try again.');
       const fresh = this.store.readDraft();
       if (!fresh || fresh.id !== d.id) throw new SmartError('The draft changed while simulating.');
       fresh.outcome = sim.outcome;
-      fresh.race = { resultTime: sim.resultTime, videoSeconds: sim.videoSeconds, duration, sceneLines: sim.sceneLines };
+      fresh.race = { resultTime: sim.resultTime, videoSeconds: sim.videoSeconds, duration, sceneLines: sim.sceneLines, hook: sim.hook ?? null, recentHooks };
       const u = this.store.read();
       fresh.ending = this.writeEnding(u, fresh);
       fresh.proposals = this.propose(u, fresh);
@@ -349,6 +381,15 @@ export class SmartService {
       this.busy = '';
       this.notify();
     }
+  }
+
+  /** hook types of the latest episodes, newest first (episodes without a hook are skipped) */
+  private recentHooks(u: Universe): string[] {
+    return [...u.episodes]
+      .sort((a, b) => b.number - a.number)
+      .map((e) => e.hookType ?? '')
+      .filter(Boolean)
+      .slice(0, HOOK_MEMORY);
   }
 
   private placeholderEnding(d: Draft): EpisodeEnding {
@@ -384,17 +425,17 @@ export class SmartService {
   // ---- ending -----------------------------------------------------------------------------------------------------
 
   private writeEnding(u: Universe, d: Draft): EpisodeEnding {
-    return generateEnding({
-      episode: d.episode,
-      history: u.episodes,
-      script: d.script!,
-      outcome: d.outcome!,
-      profiles: u.profiles,
-      usage: u.usage,
-      settings: u.settings,
-      seed: (d.seed ^ (d.nonce * 2654435761)) >>> 0,
-      memory: u.memory,
-    });
+    const format = formatOf(d);
+    const seed = (d.seed ^ (d.nonce * 2654435761)) >>> 0;
+    const base = { episode: d.episode, outcome: d.outcome!, profiles: u.profiles, usage: u.usage, settings: u.settings, seed };
+    // a story that is told nowhere in the video is not paid off either: the ending is about the race alone
+    const heard = format.startStory || format.midStory;
+    const script = heard ? d.script! : { ...d.script!, thread: null, stakes: '', responder: '' as const, responseKind: '' };
+    const ending = generateEnding({ ...base, history: u.episodes, script, memory: u.memory });
+    ending.victory = addLineSounds(ending.victory, u.profiles);
+    ending.reaction = addLineSounds(ending.reaction, u.profiles);
+    if (format.midStory) ending.breakRoom = generateBreak({ ...base, script, format, ending: [...ending.victory, ...ending.reaction] });
+    return ending;
   }
 
   /** memory changes this episode suggests (from the approved opening, the frozen result and the ending) */
@@ -525,13 +566,13 @@ export class SmartService {
     if (!d.ending) throw new SmartError('Simulate the race first.');
     if (d.stage === 'rendering') throw new SmartError('The episode is rendering.');
     const e = d.ending;
-    const lines = (arr: unknown, before: ScriptLine[]) =>
+    const lines = (arr: unknown, before: ScriptLine[], max = 2, seq = 100) =>
       Array.isArray(arr)
-        ? (arr as Partial<ScriptLine>[]).slice(0, 2).map((l, i) =>
+        ? (arr as Partial<ScriptLine>[]).slice(0, max).map((l, i) =>
             this.cleanLine(
               l,
               d.episode,
-              100 + i,
+              seq + i,
               before.find((x) => x.id === l.id),
             ),
           )
@@ -542,6 +583,7 @@ export class SmartService {
       ...e,
       victory: lines(patch.victory, e.victory),
       reaction: lines(patch.reaction, e.reaction),
+      ...(formatOf(d).midStory ? { breakRoom: lines(patch.breakRoom, e.breakRoom ?? [], 6, 200) } : {}),
       cliffhanger: {
         ...e.cliffhanger,
         text: cliffText,
@@ -570,6 +612,12 @@ export class SmartService {
     const errs = validateEpisodeText(d.script, d.ending);
     if (!d.ending.cliffhanger.text.trim()) errs.push('The cliffhanger needs text.');
     if (!d.ending.title.trim()) errs.push('Choose a title.');
+    if (formatOf(d).midStory) {
+      const br = (d.ending.breakRoom ?? []).filter((l) => l.text.trim());
+      const secs = breakLinesSeconds(br);
+      if (!br.length) errs.push('The break room needs at least one line.');
+      else if (secs > BREAK_LINES_SECONDS) errs.push(`The break room lasts 10 s, but its lines need ${secs.toFixed(1)} s. Shorten or remove one.`);
+    }
     errs.push(...this.continuity(this.store.read(), d, true));
     if (errs.length) throw new SmartError(errs.join(' '));
     d.endingApproved = true;
@@ -579,7 +627,7 @@ export class SmartService {
   // ---- render -----------------------------------------------------------------------------------------------------
 
   renderRequest(d: Draft): RenderRequest {
-    const spec = buildSpec(d.episode, d.script!, d.ending!);
+    const spec = buildSpec(d.episode, d.script!, d.ending!, d.race?.recentHooks ?? [], formatOf(d));
     return { template: 'power-quest', settings: episodeSettings(spec, d.seed), export: episodeExport(d.aspect, d.race!.duration) };
   }
 
@@ -766,13 +814,17 @@ export class SmartService {
         videoSeconds: d.race!.videoSeconds,
         videoBytes: size,
         videoDeleted: false,
+        hookType: d.race!.hook?.type ?? '',
+        format: formatOf(d),
         renderStatus: 'done',
         draftId: d.id,
         drive: { status: '', jobId: '', fileId: '', link: '', error: '' },
       };
       u.episodes.push(rec);
       // dialogue usage (anti-repetition)
-      const used = [...script.lines, ...ending.victory, ...ending.reaction].map((l) => l.dialogueId).filter(Boolean);
+      const said = [...script.lines, ...(ending.breakRoom ?? []), ...ending.victory, ...ending.reaction];
+      // a line of the opening told again in the break room counts once
+      const used = new Set(said.map((l) => l.dialogueId).filter(Boolean));
       for (const id2 of used) {
         const cur = u.usage.lines[id2] ?? { count: 0, last: 0 };
         u.usage.lines[id2] = { count: cur.count + 1, last: number };
@@ -785,7 +837,7 @@ export class SmartService {
         event: script.eventId,
         pair,
         cliff: cl.key,
-        texts: [...script.lines, ...ending.victory, ...ending.reaction].map((l) => l.text),
+        texts: [...new Set(said.map((l) => l.text))],
       });
       if (u.usage.episodes.length > 80) u.usage.episodes = u.usage.episodes.slice(-80);
       // a story event that gives a character a new accessory is recorded on the profile (looks are not redrawn)
@@ -1084,6 +1136,7 @@ export class SmartService {
       if (patch.eventCooldown !== undefined) s.eventCooldown = num(patch.eventCooldown, 0, 100, s.eventCooldown);
       if (patch.cliffCooldown !== undefined) s.cliffCooldown = num(patch.cliffCooldown, 0, 100, s.cliffCooldown);
       if (patch.aspect && ['9:16', '16:9', '1:1'].includes(patch.aspect)) s.aspect = patch.aspect;
+      if (patch.format) s.format = mergeFormat(s.format, patch.format);
       if (patch.weights)
         for (const k of Object.keys(s.weights) as Array<keyof SmartSettings['weights']>)
           if (patch.weights[k] !== undefined) s.weights[k] = num(patch.weights[k], 0, 1000, s.weights[k]);

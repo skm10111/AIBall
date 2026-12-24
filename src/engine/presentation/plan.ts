@@ -1,6 +1,6 @@
 import { createSimulation } from '../../simulations/registry';
 import type { AspectRatio, TemplateId, TemplateSettings } from '../../types/settings';
-import type { Announcement, CamKey, PresentationPlan } from '../../types/presentation';
+import type { Announcement, CamKey, HookCandidate, PresentationPlan } from '../../types/presentation';
 import type { PresentationSummary } from '../../types/generation';
 import { capabilitiesOf } from './capabilities';
 import { directPlan } from './director';
@@ -26,6 +26,22 @@ export function planPresentation(input: PlanInput): { plan: PresentationPlan; re
     endAfterResult: input.endAfterResult !== false,
     seed: Number((input.settings.params as { seed?: number }).seed ?? 0),
   });
+  // the opening hook (Smart Power Grid): a clip of the race's best moment, placed in video time
+  const cand = (sim as unknown as { hookMoment?: () => HookCandidate | null }).hookMoment?.() ?? null;
+  if (cand && plan.finalDuration > cand.seconds + 1) {
+    const at = new Presenter(plan, input.duration).presAt(cand.t);
+    const from = Math.max(0, Math.min(plan.finalDuration - cand.seconds, at - cand.lead));
+    plan.hook = {
+      from: Math.round(from * 1000) / 1000,
+      seconds: cand.seconds,
+      kind: cand.kind,
+      type: cand.type,
+      hero: cand.hero,
+      caption: cand.caption,
+      sub: cand.sub,
+      color: cand.color,
+    };
+  }
   return { plan, recording };
 }
 
@@ -89,7 +105,17 @@ export class Presenter {
 
 /** Frame count of a video at `fps` (frame aligned). */
 export function frameCount(plan: PresentationPlan, fps: number): number {
-  return Math.max(1, Math.ceil(plan.finalDuration * fps - 1e-6));
+  return hookFrames(plan, fps) + Math.max(1, Math.ceil(plan.finalDuration * fps - 1e-6));
+}
+
+/** frames of the opening hook clip (0 = none); the main video starts after them */
+export function hookFrames(plan: PresentationPlan, fps: number): number {
+  return plan.hook ? Math.round(plan.hook.seconds * fps) : 0;
+}
+
+/** length of the whole video (hook clip + main video) before frame alignment */
+export function videoSeconds(plan: PresentationPlan): number {
+  return plan.finalDuration + (plan.hook ? plan.hook.seconds : 0);
 }
 
 /** Compact, serialisable summary of a plan (preflight reports and sidecar metadata). */

@@ -38,7 +38,15 @@ function drawText(ctx: CanvasRenderingContext2D, text: string, x: number, y: num
 }
 
 /** Draws titles, counter, timer, statistics and the optional watermark in output pixel space. */
-export function drawOverlays(ctx: CanvasRenderingContext2D, sim: Simulation, o: OverlaySettings, t: FrameTarget, assets: RenderAssets, settings?: TemplateSettings, view?: PresentationView): void {
+export function drawOverlays(
+  ctx: CanvasRenderingContext2D,
+  sim: Simulation,
+  o: OverlaySettings,
+  t: FrameTarget,
+  assets: RenderAssets,
+  settings?: TemplateSettings,
+  view?: PresentationView,
+): void {
   const s = Math.min(t.width, t.height) / 1080;
   const W = t.width;
   const H = t.height;
@@ -155,6 +163,11 @@ export function renderFrame(ctx: CanvasRenderingContext2D, sim: Simulation, sett
   // the director's camera (zoom / framing) sits on top of the template's own view
   applyCamera(ctx, view, sim.time, t.worldWidth, t.worldHeight);
   sim.drawWorld(ctx, assets);
+  // a break scene in the middle of a competition fills the frame like the opening does: no overlays on top
+  if (view?.clean || (sim as unknown as { inBreak?: boolean }).inBreak) {
+    ctx.restore();
+    return;
+  }
   if (view) drawWorldHighlights(ctx, sim.presentState?.() ?? null, view, sim.time);
   ctx.restore();
 

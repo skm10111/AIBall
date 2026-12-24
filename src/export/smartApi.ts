@@ -1,5 +1,5 @@
 /** Client for /api/smart/* (Smart Power Grid dashboard). */
-import type { CharacterProfile, CharKey, Cliffhanger, EpisodeEnding, EpisodeRecord, EpisodeScript, RaceOutcome, SmartSettings, StoryCategory } from '../smart/types';
+import type { CharacterProfile, CharKey, Cliffhanger, EpisodeEnding, EpisodeFormat, EpisodeRecord, EpisodeScript, RaceOutcome, SmartSettings, StoryCategory } from '../smart/types';
 import type { UniverseStats } from '../smart/engine/stats';
 import type {
   AudienceNote,
@@ -36,8 +36,17 @@ export interface Draft {
   scriptApproved: boolean;
   seed: number;
   aspect: SmartSettings['aspect'];
+  format?: EpisodeFormat;
   outcome: RaceOutcome | null;
-  race: { resultTime: number; videoSeconds: number; duration: number; sceneLines: number } | null;
+  race: {
+    resultTime: number;
+    videoSeconds: number;
+    duration: number;
+    sceneLines: number;
+    /** the opening hook clip and the hook types it avoided (frozen at simulation, so the render picks the same) */
+    hook?: { type: string; caption: string } | null;
+    recentHooks?: string[];
+  } | null;
   ending: EpisodeEnding | null;
   endingApproved: boolean;
   render: DraftRender | null;
@@ -119,6 +128,7 @@ export const smartApi = {
   episode: (id: string) => req<EpisodeRecord>(`/api/smart/episodes/${encodeURIComponent(id)}`),
   generateScript: (mode: 'smart' | 'manual', category?: StoryCategory) => req<Draft>('/api/smart/script/generate', body('POST', { mode, category })),
   updateScript: (patch: Partial<EpisodeScript>) => req<Draft>('/api/smart/script', body('PUT', patch)),
+  updateFormat: (patch: Partial<EpisodeFormat>) => req<Draft>('/api/smart/draft/format', body('PUT', patch)),
   regenerateLine: (i: number) => req<Draft>(`/api/smart/script/lines/${i}/regenerate`, body('POST')),
   approveScript: () => req<Draft>('/api/smart/script/approve', body('POST')),
   discardDraft: () => req<{ ok: boolean }>('/api/smart/draft', { method: 'DELETE' }),

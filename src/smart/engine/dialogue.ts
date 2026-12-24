@@ -48,7 +48,10 @@ export function personalVars(p: CharacterProfile): Vars {
 }
 
 function relativesOk(e: DialogueEntry, p: CharacterProfile): boolean {
-  for (const r of e.requires) if (r.startsWith('rel:') && !relative(p, r.slice(4))) return false;
+  for (const r of e.requires) {
+    if (r.startsWith('rel:') && !relative(p, r.slice(4))) return false;
+    if (r.startsWith('pet:') && !p.pets.some((x) => x.enabled && x.kind.toLowerCase().includes(r.slice(4)))) return false;
+  }
   return true;
 }
 

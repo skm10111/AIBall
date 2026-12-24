@@ -5,6 +5,7 @@
 import { CHAR_KEYS, EMOTIONS, type CharKey, type Emotion, type StoryCategory } from '../types';
 import { HISTORY_EMOTION, HISTORY_LINES, type HistorySituation } from './history';
 import { CLOSERS, OPENERS, REACTIONS, RESPONSES, SIGNATURE, VICTORY, type Opener, type Pool } from './lines';
+import { sectionEmotion, VOICES } from '../voices';
 import { MEMORY_POOLS } from '../memory/lines';
 import { ASIDES, MORE_REACTIONS, MORE_VICTORY, RETORTS, REVENGE_ANSWER, REVENGE_MARGIN, RUNNER_UP_AGAIN, VICTORY_V2 } from './v2lines';
 
@@ -33,12 +34,24 @@ function parse(raw: string, fallback: Emotion): { text: string; emotion: Emotion
   return { text: raw.trim(), emotion: fallback };
 }
 
+/** "my sister" is only said while the profile has one (the same words the continuity check looks for) */
+const RELATIVES: Array<[RegExp, string]> = [
+  [/\bmy (sister|hermana)\b/i, 'rel:sister'],
+  [/\bmy (brother|hermano)\b/i, 'rel:brother'],
+  [/\bmy (grandmother|grandma|abuela)\b/i, 'rel:grandmother'],
+  [/\bmy (mother|mom|mum|mamá|mama)\b/i, 'rel:mother'],
+  [/\bmy (cousin|primo|prima)\b/i, 'rel:cousin'],
+  [/\bmy dog\b/i, 'pet:dog'],
+  [/\bmy cat\b/i, 'pet:cat'],
+];
+
 /** variables and relatives a text needs */
 export function requirementsOf(text: string): string[] {
   const req = new Set<string>();
   for (const m of text.matchAll(/\{([a-z0-9]+)\}/g)) req.add(`var:${m[1]}`);
   if (/\bAbuela\b/.test(text)) req.add('rel:grandmother');
   if (/\bMamá\b/.test(text)) req.add('rel:mother');
+  for (const [re, need] of RELATIVES) if (re.test(text)) req.add(need);
   return [...req];
 }
 
@@ -87,6 +100,12 @@ function build(): DialogueEntry[] {
   pool('react.runner-up-again', RUNNER_UP_AGAIN, 'frustrated');
   for (const [kind, p] of Object.entries(MORE_VICTORY)) pool(`win.${kind}`, p, 'proud');
   for (const [kind, p] of Object.entries(MORE_REACTIONS)) pool(`react.${kind}`, p, 'neutral');
+  // every character's own lines (voices/<character>.ts); race lines are read straight from the voice
+  for (const k of CHAR_KEYS)
+    for (const [section, list] of Object.entries(VOICES[k])) {
+      if (section.startsWith('race.') || section.endsWith('.run')) continue;
+      list.forEach((s, i) => add(`v.${section}`, k, i, s, sectionEmotion(section)));
+    }
   return out;
 }
 

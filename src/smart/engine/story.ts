@@ -11,6 +11,7 @@
  */
 import { HOOK_SECONDS, sceneLineSeconds, sceneSeconds, timeScene } from '../../simulations/power-quest/scene';
 import { entry, personalEvents } from '../library';
+import { ASKS } from '../library/bets';
 import { HOOKS } from '../library/lines';
 import { MEMORY_HOOKS } from '../memory/lines';
 import { relationshipWeight } from '../memory/relationships';
@@ -35,12 +36,15 @@ import {
 import { pickAny, pickLine, type PickContext, type Picked } from './dialogue';
 import { computeStats, h2hText, nextMilestone, rankIn, type UniverseStats } from './stats';
 import { exposureBoost, exposureStats } from './exposure';
-import { hashString, resolve, StoryRng, type Vars } from './text';
+import { TOPICS, type Topic } from '../voices';
+import { addLineSounds } from './sfx';
+import { activeThread, addressed, betMood, isThreadLine, pickBet, threadHook, threadOpening } from './thread';
+import { hashString, resolve, sharesPhrase, similarity, SIMILAR, StoryRng, type Vars } from './text';
 
 /** the scene's opening pause in Smart mode: a character is on screen from the first frame */
 export const SMART_OPENING = 0.15;
 export const STORY_MIN_SECONDS = 10;
-export const STORY_MAX_SECONDS = 15;
+export const STORY_MAX_SECONDS = 17;
 export const STORY_MIN_LINES = 3;
 export const STORY_MAX_LINES = 5;
 
@@ -346,7 +350,7 @@ export function chooseStory(cands: Candidate[], inp: StoryInput, rng: StoryRng):
 const SOUND_FOR: Partial<Record<Emotion, LineSound>> = { excited: 'cheer', surprised: 'boing', angry: 'sting' };
 
 export function makeLine(episode: number, seq: number, speaker: CharKey, text: string, emotion: Emotion, dialogueId: string): ScriptLine {
-  const { type, hold } = sceneLineSeconds(text);
+  const { type, hold } = sceneLineSeconds(text, true);
   return {
     id: `l${episode}-${seq}-${(hashString(`${speaker}|${text}|${seq}`) % 46656).toString(36)}`,
     seq,
@@ -367,14 +371,16 @@ export function scriptSeconds(lines: readonly Pick<ScriptLine, 'speaker' | 'text
   const timed = timeScene(
     lines.map((l) => ({ speaker: idx(l.speaker), text: l.text })),
     SMART_OPENING,
+    undefined,
+    true,
   );
-  return Math.round((sceneSeconds(timed) + (hook.trim() ? HOOK_SECONDS : 0)) * 100) / 100;
+  return Math.round((sceneSeconds(timed, true) + (hook.trim() ? HOOK_SECONDS : 0)) * 100) / 100;
 }
 
 /** recomputes durations, order and total after an edit */
 export function retime(script: EpisodeScript): EpisodeScript {
   const lines = script.lines.map((l, i) => {
-    const { type, hold } = sceneLineSeconds(l.text);
+    const { type, hold } = sceneLineSeconds(l.text, true);
     return { ...l, seq: i + 1, expression: EMOTION_MOOD[l.emotion] ?? l.expression, duration: Math.round((type + hold) * 100) / 100 };
   });
   return { ...script, lines, seconds: scriptSeconds(lines, script.hook) };
@@ -384,8 +390,13 @@ function others(focus: CharKey): CharKey[] {
   return CHAR_KEYS.filter((k) => k !== focus);
 }
 
-/** writes the episode's opening story */
+/** writes the episode's opening story, with the sound effects of its lines (a laughing crowd, a pet) */
 export function generateStory(inp: StoryInput): EpisodeScript {
+  const s = composeStory(inp);
+  return { ...s, lines: addLineSounds(s.lines, inp.profiles) };
+}
+
+function composeStory(inp: StoryInput): EpisodeScript {
   const stats = computeStats(inp.history);
   const rng = new StoryRng(inp.seed ^ hashString(`story|${inp.episode}`));
   const cands = storyCandidates(inp, stats);
@@ -411,6 +422,32 @@ export function generateStory(inp: StoryInput): EpisodeScript {
 /** first lines that do not hook anyone */
 export const GENERIC_OPENING = /^(welcome( to)?|let'?s race|i'?m ready|today is a new day|i think i (will|can) win|ready to race|here we go)\b/i;
 
+/** stories the characters tell in their own voice (events, promises, birthdays and arcs keep their written openings) */
+const VOICED: StoryCategory[] = [
+  'season-opener',
+  'previous-winner',
+  'second-place',
+  'third-place',
+  'last-place',
+  'revenge',
+  'win-streak',
+  'loss-streak',
+  'milestone',
+  'underdog',
+  'rivalry',
+  'friendly',
+  'food',
+  'family',
+  'misunderstanding',
+];
+const CATEGORY_TOPIC: Partial<Record<StoryCategory, Topic>> = { food: 'food', family: 'family' };
+/** share of voiced episodes built on a bet; the others are an argument on a topic */
+const BET_SHARE = 0.35;
+
+function isVoiced(c: Candidate, opener: CharKey): boolean {
+  return VOICED.includes(c.category) && opener === c.focus && c.tier !== 'special' && !c.forced && !c.refs?.promiseId && !c.refs?.supportPromiseId;
+}
+
 function writeStory(c: Candidate, inp: StoryInput, stats: UniverseStats, rng: StoryRng, force = false): EpisodeScript | null {
   const P = inp.profiles;
   for (let tries = 0; tries < 6; tries++) {
@@ -420,6 +457,7 @@ function writeStory(c: Candidate, inp: StoryInput, stats: UniverseStats, rng: St
     let event = c.event ?? '';
     let promiseLine: { to: string; what: string } | undefined;
     let replyKind = '';
+    let topic: Topic | '' = '';
     const push = (speaker: CharKey, p: Picked | null) => {
       if (!p) return false;
       if (p.entry.slot.startsWith('resp.')) replyKind = p.entry.slot.slice(5);
@@ -433,11 +471,66 @@ function writeStory(c: Candidate, inp: StoryInput, stats: UniverseStats, rng: St
     const responder = opener !== c.focus ? c.focus : c.responder && c.responder !== c.focus ? c.responder : pickResponder(c, P, rng, inp.memory);
     const kind = pickKind(c, responder, rng, inp.memory);
     const rvars: Vars = { ...c.vars, focus: P[c.focus].name, other: P[opener].name };
+    /** the argument: a reply on the topic, the focus doubles down, then chaos (a surprise and a roast) or a roast battle */
+    const writeBanter = (t: Topic): EpisodeScript | null => {
+      const b = responder;
+      const c3 = rng.pick(others(c.focus).filter((k) => k !== b));
+      const line = (who: CharKey, slot: string) => push(who, pickLine(slot, who, { focus: P[who].name }, ctx, rng));
+      if (!line(b, `v.${t}.reply`) || !line(c.focus, `v.${t}.push`)) return null;
+      const battle = c.category === 'rivalry' || rng.next() < 0.3;
+      if (battle) {
+        if (!line(b, `v.roast.${c.focus}`) || !line(c.focus, `v.roast.${b}`)) return null;
+      } else {
+        if (!line(c3, 'v.surprise')) return null;
+        // whoever did not speak last before the interruption answers the nonsense
+        if (!line(b, `v.roast.${c3}`)) return null;
+      }
+      const hook = makeHook(c, '', P, rng);
+      while (scriptSeconds(lines, hook) > STORY_MAX_SECONDS && lines.length > 4) lines.pop();
+      const seconds = scriptSeconds(lines, hook);
+      if (seconds > STORY_MAX_SECONDS) return null;
+      return {
+        mode: 'smart',
+        category: c.category,
+        focus: c.focus,
+        lines,
+        hook,
+        cliffhangerId: c.cliff?.id ?? '',
+        eventId: '',
+        seconds,
+        seed: inp.seed,
+        stakes: '',
+        responder: b,
+        responseKind: battle ? 'rival' : 'tease',
+        facts: { ...c.facts, topic: t, previousRank: stats.previous ? rankIn(stats.previous.outcome, c.focus) : 0 },
+        memory: { ...emptyRefs(), ...(c.refs ?? {}) },
+        thread: { id: '', topic: t, focus: c.focus, other: b, name: P[c.focus].name },
+      };
+    };
     if (c.scripted?.length) {
       // 1. ready-made lines (a running joke, a hand-made event)
       for (const l of c.scripted) {
         ctx.texts.push(l.text);
         lines.push(makeLine(inp.episode, lines.length + 1, l.speaker, l.text, l.emotion, ''));
+      }
+    } else if (isVoiced(c, opener)) {
+      // 1. the focus opens in their own voice, on a topic the whole episode then stays with
+      topic = CATEGORY_TOPIC[c.category] ?? rng.pick(TOPICS);
+      let slot = `v.${topic}.say`;
+      event = '';
+      const mood = betMood(c.category);
+      if (stats.previous && (mood === 'up' || mood === 'down') && rng.next() < 0.65) {
+        const won = stats.previous.outcome.winners.includes(c.focus);
+        slot = won ? 'v.open.won' : 'v.open.lost';
+        topic = won ? 'fame' : 'excuses';
+      }
+      const open = pickLine(slot, opener, c.vars, ctx, rng, { opening: true });
+      if (!open) continue;
+      push(opener, open);
+      if (rng.next() >= BET_SHARE) {
+        const s = writeBanter(topic);
+        if (s) return s;
+        continue;
       }
     } else {
       // 1. the opener (usually the focus character) states the story
@@ -451,7 +544,51 @@ function writeStory(c: Candidate, inp: StoryInput, stats: UniverseStats, rng: St
       promiseLine = open.entry.promise;
       push(opener, open);
     }
-    // 2. someone answers (conflict / thanks)
+    // 2a. the usual shape: the opener leads to a bet that the race and the ending pay off (one story, start to end)
+    const promised = !!(c.refs?.promiseId || c.refs?.supportPromiseId || promiseLine);
+    if (!c.scripted?.length && opener === c.focus && c.category !== 'birthday' && !promised) {
+      const named = addressed(lines[0].text, c.focus, P);
+      const from = named ? [named] : c.responder && c.responder !== c.focus ? [c.responder] : [responder];
+      const bet =
+        pickBet(c.focus, from, inp.episode, inp.usage, inp.settings.dialogueCooldown, rng) ??
+        (named || c.category === 'rivalry' ? null : pickBet(c.focus, others(c.focus), inp.episode, inp.usage, inp.settings.dialogueCooldown, rng));
+      if (bet) {
+        for (const l of threadOpening(
+          bet,
+          c.focus,
+          lines[0].dialogueId.startsWith('v.') && !lines[0].dialogueId.startsWith('v.open.') ? 'friendly' : c.category,
+          P,
+          rng,
+          lines[0].text,
+        ))
+          lines.push(makeLine(inp.episode, lines.length + 1, l.speaker, l.text, l.emotion, l.id));
+        // a continued cliffhanger keeps its question; otherwise the bet asks it
+        const hook = c.cliff && c.cliff.text.length <= 70 ? c.cliff.text : threadHook(bet, P[c.focus].name);
+        const seconds = scriptSeconds(lines, hook);
+        const clash = lines.some((a, i) => lines.some((b, j) => j > i && (similarity(a.text, b.text) >= SIMILAR || sharesPhrase(a.text, b.text))));
+        if (!clash && seconds <= STORY_MAX_SECONDS)
+          return {
+            mode: 'smart',
+            category: c.category,
+            focus: c.focus,
+            lines,
+            hook,
+            cliffhangerId: c.cliff?.id ?? '',
+            eventId: event,
+            seconds,
+            seed: inp.seed,
+            stakes,
+            responder: bet.other,
+            responseKind: c.category === 'rivalry' ? 'rival' : 'tease',
+            facts: { ...c.facts, previousRank: stats.previous ? rankIn(stats.previous.outcome, c.focus) : 0 },
+            memory: { ...emptyRefs(), ...(c.refs ?? {}) },
+            thread: { id: bet.id, focus: c.focus, other: bet.other, name: P[c.focus].name },
+          };
+        if (tries < 5) continue;
+        lines.length = 1;
+      }
+    }
+    // 2b. someone answers (conflict / thanks)
     const kinds = [kind, ...c.kinds.filter((k) => k !== kind), ...['tease', 'doubt', 'support', 'joke'].filter((k) => !c.kinds.includes(k))];
     if (lines.length < 2) {
       const who = lines[0].speaker === c.focus ? responder : c.focus;
@@ -538,11 +675,47 @@ function makeHook(c: Candidate, stakes: string, P: Record<CharKey, CharacterProf
 
 /** writes a fresh line in the same slot as line `index` (another library line; hand-written lines get a closer) */
 export function regenerateLine(script: EpisodeScript, index: number, inp: StoryInput, nonce: number): EpisodeScript {
+  const s = replaceLine(script, index, inp, nonce);
+  // only new lines get an effect: what was chosen by hand for the others stays
+  const sounds = addLineSounds(s.lines, inp.profiles);
+  return { ...s, lines: s.lines.map((l, i) => (script.lines[i]?.text === l.text ? l : { ...l, sound: sounds[i].sound })) };
+}
+
+function replaceLine(script: EpisodeScript, index: number, inp: StoryInput, nonce: number): EpisodeScript {
   const line = script.lines[index];
   if (!line) return script;
   const rng = new StoryRng(inp.seed ^ hashString(`line|${index}|${nonce}|${line.id}`));
   const src = line.dialogueId ? entry(line.dialogueId) : undefined;
   const slot = src && src.speaker === line.speaker ? src.slot : 'close';
+  // a line of the bet: the whole bet changes, so the offer, the forfeit and the answer still belong together
+  const th = isThreadLine(line.dialogueId) ? activeThread(script) : null;
+  if (th && line.dialogueId.endsWith('.ask')) {
+    // the question only changes its wording
+    const opts = ASKS[line.speaker].filter((t) => t !== line.text);
+    const lines = script.lines.map((l, i) => (i === index ? makeLine(inp.episode, i + 1, l.speaker, rng.pick(opts), l.emotion, l.dialogueId) : l));
+    return retime({ ...script, lines });
+  }
+  if (th) {
+    // the same character keeps offering (only what they say changes); a dry pool may bring back an older bet
+    const bet =
+      pickBet(script.focus, [th.other], inp.episode, inp.usage, inp.settings.dialogueCooldown, rng, th.bet.id) ??
+      pickBet(script.focus, [th.other], inp.episode, inp.usage, 0, rng, th.bet.id);
+    if (!bet) return script;
+    const beats = threadOpening(bet, script.focus, script.category, inp.profiles, rng, script.lines[0]?.text ?? '');
+    const beat = (id: string) => id.split('.')[2];
+    const swapped = script.lines.map((l, i) => {
+      const n = isThreadLine(l.dialogueId) ? beats.find((x) => beat(x.id) === beat(l.dialogueId)) : undefined;
+      return n ? makeLine(inp.episode, i + 1, n.speaker, beat(n.id) === 'ask' ? l.text : n.text, n.emotion, n.id) : l;
+    });
+    const own = script.hook === threadHook(th.bet, inp.profiles[script.focus].name);
+    return retime({
+      ...script,
+      lines: swapped,
+      hook: own ? threadHook(bet, inp.profiles[script.focus].name) : script.hook,
+      responder: bet.other,
+      thread: { id: bet.id, focus: script.focus, other: bet.other, name: inp.profiles[script.focus].name },
+    });
+  }
   const stats = computeStats(inp.history);
   const vars: Vars = { focus: inp.profiles[script.focus].name, episode: inp.episode, ...storyVarsFor(stats, inp.profiles, script.focus) };
   const ctx: PickContext = {

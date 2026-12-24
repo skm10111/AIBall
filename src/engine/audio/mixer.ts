@@ -1,6 +1,6 @@
 import type { AudioSettings } from '../../types/settings';
 import type { SoundEvent } from '../../types/simulation';
-import { soundBuffer } from './sounds';
+import { isMusic, soundBuffer } from './sounds';
 import { soundEnabled } from './throttle';
 
 export const AUDIO_SAMPLE_RATE = 48000;
@@ -114,8 +114,17 @@ export function mixStereo(events: SoundEvent[], durationSec: number, audio: Audi
   const total = Math.max(1, Math.round(durationSec * sampleRate));
   const left = new Float32Array(total);
   const right = new Float32Array(total);
+  // background music bars are mixed on their own and ducked under everything else (see duckMusic)
+  let music: Float32Array | null = null;
   for (const ev of events) {
     const g = eventGain(ev, audio);
+    if (g > 0 && isMusic(ev)) {
+      music ??= new Float32Array(total);
+      const buf = soundBuffer(ev.type, ev.variant, sampleRate);
+      const start = Math.round(ev.time * sampleRate);
+      for (let i = 0; i < buf.length && start + i < total; i++) music[start + i] += buf[i] * g;
+      continue;
+    }
     if (g <= 0) continue;
     const buf = soundBuffer(ev.type, ev.variant, sampleRate, ev.material ?? 0);
     const start = Math.round(ev.time * sampleRate);
@@ -139,9 +148,37 @@ export function mixStereo(events: SoundEvent[], durationSec: number, audio: Audi
       right[i] *= gain;
     }
   }
+  // after the balance, so the music never changes how loud the effects and lines are
+  if (music) duckMusic(left, right, music, sampleRate);
   compress(left, right, sampleRate);
   limitStereo(left, right, sampleRate);
   return { left, right };
+}
+
+/** how far the music drops under other sounds (gain while something plays) */
+export const MUSIC_DUCK = 0.3;
+
+/**
+ * Sidechain ducking: the music follows an envelope of everything else (10 ms attack, 400 ms release) and drops to
+ * MUSIC_DUCK of its level while a line, a keystroke or an effect sounds, so it never covers them. Returns the
+ * gain curve (for tests).
+ */
+export function duckMusic(left: Float32Array, right: Float32Array, music: Float32Array, sr: number): Float32Array {
+  const att = Math.exp(-1 / (0.01 * sr));
+  const rel = Math.exp(-1 / (0.4 * sr));
+  const curve = new Float32Array(music.length);
+  let env = 0;
+  for (let i = 0; i < music.length; i++) {
+    const x = Math.max(Math.abs(left[i]), Math.abs(right[i]));
+    env = x > env ? x + (env - x) * att : x + (env - x) * rel;
+    // full duck from ~−26 dBFS of other sound
+    const g = 1 - (1 - MUSIC_DUCK) * Math.min(1, env / 0.05);
+    curve[i] = g;
+    // the music sits in the middle, slightly wide
+    left[i] += music[i] * g;
+    right[i] += music[i] * g * 0.96;
+  }
+  return curve;
 }
 
 /** One-pole low-pass blend: takes the edge off the top end (≈ 7 kHz) without dulling the sound. */

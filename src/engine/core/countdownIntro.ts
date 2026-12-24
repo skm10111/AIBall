@@ -1,7 +1,7 @@
 import { PHYSICS_HZ } from '../physics/world';
 import type { TemplateId } from '../../types/settings';
 import type { HudData, RenderAssets, SimConfig, SimMetrics, SimResult, SimStats, Simulation, SoundEvent } from '../../types/simulation';
-import type { EntEvent, PresentState } from '../../types/presentation';
+import type { EntEvent, HookCandidate, PresentState } from '../../types/presentation';
 
 /**
  * Default length of the "pick one" countdown (3 → 1) of the classic profile. Profiles set their own
@@ -37,6 +37,22 @@ export interface Prelude {
   sounds(): SoundEvent[];
 }
 
+/**
+ * An optional break in the middle of the competition (Smart Power Grid's black hole and break room). The competition
+ * is frozen while it plays, so positions, skills and the result are exactly the same with and without it; only the
+ * timeline gets longer. The competition decides when it starts (`ready`), once.
+ */
+export interface Interlude {
+  readonly seconds: number;
+  ready(): boolean;
+  /** called once, when the competition is frozen */
+  begin(): void;
+  /** t = seconds since the break started */
+  draw(ctx: CanvasRenderingContext2D, t: number, assets: RenderAssets): void;
+  /** its sounds, in break time */
+  sounds(): SoundEvent[];
+}
+
 export interface PickOption {
   label: string;
   color: string;
@@ -58,6 +74,12 @@ export class CountdownIntro implements Simulation {
   /** steps of the prelude scene before the countdown (0 = none) */
   readonly preludeSteps: number;
   private readonly prelude: Prelude | null;
+  private readonly interlude: Interlude | null;
+  private readonly breakSteps: number;
+  /** steps of the break already played (0 = it has not started) */
+  private breakDone = 0;
+  /** competition time at which it was frozen (−1 = not yet) */
+  private breakAt = -1;
 
   constructor(
     /** the wrapped competition */
@@ -70,6 +92,9 @@ export class CountdownIntro implements Simulation {
     const pre = (inner as unknown as { prelude?: Prelude | null }).prelude ?? null;
     this.prelude = pre && pre.seconds > 0 ? pre : null;
     this.preludeSteps = this.prelude ? Math.round(this.prelude.seconds * PHYSICS_HZ) : 0;
+    const mid = (inner as unknown as { interlude?: Interlude | null }).interlude ?? null;
+    this.interlude = mid && mid.seconds > 0 ? mid : null;
+    this.breakSteps = this.interlude ? Math.round(this.interlude.seconds * PHYSICS_HZ) : 0;
     this.introSteps = this.preludeSteps + Math.max(1, Math.round(introSeconds * PHYSICS_HZ));
     this.introSeconds = this.introSteps / PHYSICS_HZ;
     if (this.prelude) this.own.push(...this.prelude.sounds().filter((e) => e.time < this.preludeSteps / PHYSICS_HZ));
@@ -113,8 +138,39 @@ export class CountdownIntro implements Simulation {
       for (let k = 1; k <= 3; k++) if (this.stepIndex === this.beatStep(k)) this.beep(this.time, 3 - k);
       return;
     }
+    if (this.interlude && this.breakDone === 0 && this.interlude.ready()) {
+      this.breakAt = this.inner.time;
+      this.interlude.begin();
+      const t0 = this.time;
+      this.own.push(...this.interlude.sounds().map((e) => ({ ...e, time: e.time + t0 })));
+      this.breakDone = 1;
+      this.stepIndex++;
+      return;
+    }
+    if (this.breakDone > 0 && this.breakDone < this.breakSteps) {
+      this.breakDone++;
+      this.stepIndex++;
+      return;
+    }
     this.inner.step();
     this.stepIndex++;
+  }
+
+  /** a time of the competition on the timeline: after the intro, and after the break once it has been played */
+  private outer(t: number): number {
+    return t + this.introSeconds + (this.breakAt >= 0 && t > this.breakAt + 1e-9 ? this.breakSteps / PHYSICS_HZ : 0);
+  }
+
+  /** the break on the timeline (null = none so far) */
+  get breakWindow(): { from: number; to: number } | null {
+    if (this.breakAt < 0) return null;
+    const from = this.breakAt + this.introSeconds;
+    return { from, to: from + this.breakSteps / PHYSICS_HZ };
+  }
+
+  /** the break is on screen now: it fills the frame, without overlays */
+  get inBreak(): boolean {
+    return this.breakDone > 0 && this.breakDone < this.breakSteps;
   }
 
   advanceToStep(targetStep: number): void {
@@ -126,7 +182,7 @@ export class CountdownIntro implements Simulation {
   }
 
   drainSoundEvents(): SoundEvent[] {
-    const inner = this.inner.drainSoundEvents().map((e) => ({ ...e, time: e.time + this.introSeconds }));
+    const inner = this.inner.drainSoundEvents().map((e) => ({ ...e, time: this.outer(e.time) }));
     const out = this.own.length ? [...this.own, ...inner].sort((a, b) => a.time - b.time) : inner;
     this.own = [];
     return out;
@@ -142,6 +198,10 @@ export class CountdownIntro implements Simulation {
       this.prelude.draw(ctx, this.time, assets);
       return;
     }
+    if (this.inBreak) {
+      this.interlude!.draw(ctx, this.breakDone / PHYSICS_HZ, assets);
+      return;
+    }
     this.inner.drawWorld(ctx, assets);
     const view = this.view();
     const alpha = 1 - clamp01((this.time - this.introSeconds) / TAG_TAIL);
@@ -153,8 +213,19 @@ export class CountdownIntro implements Simulation {
     return s ? { ...s, started: s.started && this.stepIndex >= this.introSteps } : null;
   }
 
+  /** the hook clip's shot on the wrapped competition (follows one competitor, nothing else on screen) */
+  setHookShot(hero: number): void {
+    (this.inner as unknown as { setHookShot?: (h: number) => void }).setHookShot?.(hero);
+  }
+
+  /** the wrapped competition's opening-hook moment, on the timeline */
+  hookMoment(): HookCandidate | null {
+    const h = (this.inner as unknown as { hookMoment?: () => HookCandidate | null }).hookMoment?.() ?? null;
+    return h ? { ...h, t: this.outer(h.t) } : null;
+  }
+
   drainEntEvents(): EntEvent[] {
-    return (this.inner.drainEntEvents?.() ?? []).map((e) => ({ ...e, t: e.t + this.introSeconds }));
+    return (this.inner.drainEntEvents?.() ?? []).map((e) => ({ ...e, t: this.outer(e.t) }));
   }
 
   private view(): CompetitorView | null {
@@ -232,17 +303,17 @@ export class CountdownIntro implements Simulation {
 
   result(): SimResult | null {
     const r = this.inner.result?.() ?? null;
-    return r ? { ...r, finishTime: r.finishTime + this.introSeconds } : null;
+    return r ? { ...r, finishTime: this.outer(r.finishTime) } : null;
   }
 
   metrics(): SimMetrics {
     const m = this.inner.metrics!();
-    const shift = (t: number) => (t >= 0 ? t + this.introSeconds : t);
+    const shift = (t: number) => (t >= 0 ? this.outer(t) : t);
     return {
       ...m,
       firstEventTime: shift(m.firstEventTime),
       finishTime: shift(m.finishTime),
-      samples: m.samples.map((s) => ({ ...s, t: s.t + this.introSeconds })),
+      samples: m.samples.map((s) => ({ ...s, t: this.outer(s.t) })),
       startTime: this.introSeconds,
     };
   }

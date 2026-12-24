@@ -6,7 +6,16 @@ import { LIBRARY } from '../src/smart/library';
 import { HISTORY_LINES } from '../src/smart/library/history';
 import { SIGNATURE } from '../src/smart/library/lines';
 import { defaultProfiles } from '../src/smart/profiles';
-import { CHAR_KEYS, DEFAULT_SMART_SETTINGS, type CharKey, type Cliffhanger, type DialogueUsage, type EpisodeRecord, type RaceOutcome } from '../src/smart/types';
+import {
+  CHAR_KEYS,
+  DEFAULT_SMART_SETTINGS,
+  type CharKey,
+  type Cliffhanger,
+  type DialogueUsage,
+  type EpisodeRecord,
+  type RaceOutcome,
+  type SmartEpisodeSpec,
+} from '../src/smart/types';
 import { computeStats } from '../src/smart/engine/stats';
 import { generateStory, regenerateLine, STORY_MAX_SECONDS, STORY_MIN_SECONDS, type StoryInput } from '../src/smart/engine/story';
 import { generateEnding, statsAfter, verifyCliffhanger } from '../src/smart/engine/ending';
@@ -252,7 +261,8 @@ describe('smart power grid ending', () => {
 
   it('a tie gets co-winner lines; a first finisher who lost on power reacts to it', () => {
     const inp = storyInput([]);
-    const script = generateStory(inp);
+    // an opening without a bet (a bet's payoff takes the reaction scene, see smart-v3.test.ts)
+    const script = { ...generateStory(inp), thread: null };
     const o = outcome(['robin', 'carlos', 'rex', 'joye'], { tie: true, first: 'joye' });
     const end = generateEnding({ episode: 1, history: [], script, outcome: o, profiles: inp.profiles, usage: inp.usage, settings, seed: 2 });
     expect(end.victory.map((l) => l.speaker).sort()).toEqual(['carlos', 'robin']);
@@ -307,8 +317,8 @@ describe('smart power grid simultaneous calculation', () => {
       if (a.outcome.firstFinisher === k) ids.push('first-finish');
       expect(a.outcome.finalPower[k]).toBe(calculate(ids, 50).final);
     }
-    // the video: opening 10–15 s, the result, then the 8.4 s ending, inside the export length
-    expect(a.videoSeconds).toBeLessThanOrEqual(dur);
+    // the video: the 3 s hook clip, opening 10–15 s, the result, then the 8.4 s ending (the episode itself inside the export length)
+    expect(a.videoSeconds).toBeLessThanOrEqual(dur + 3);
     expect(a.videoSeconds - a.resultTime).toBeGreaterThan(8.3);
     // race (countdown to result) lands in 45–75 s
     const race = a.resultTime - script.seconds;
@@ -319,7 +329,8 @@ describe('smart power grid simultaneous calculation', () => {
 
 // ---- the workflow service (fake render, fake Drive) -----------------------------------------------------------------
 
-function harness(opts: { renderFails?: boolean } = {}) {
+function harness(opts: { renderFails?: boolean; hookOf?: (n: number) => string } = {}) {
+  const specs: SmartEpisodeSpec[] = [];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-smart-'));
   const out = path.join(root, 'output');
   fs.mkdirSync(out, { recursive: true });
@@ -332,13 +343,15 @@ function harness(opts: { renderFails?: boolean } = {}) {
   const deps: SmartDeps = {
     store,
     outputDir: () => out,
-    simulate: async (_spec, seed) => {
+    simulate: async (spec, seed) => {
+      specs.push(spec);
       const order: CharKey[][] = [
         ['rex', 'carlos', 'robin', 'joye'],
         ['carlos', 'rex', 'joye', 'robin'],
         ['joye', 'robin', 'rex', 'carlos'],
       ];
-      return { outcome: outcome(order[seed % 3], { seed }), resultTime: 76, videoSeconds: 84.4, duration: 86, sceneLines: 9, forcedArrivals: 0 };
+      const hook = opts.hookOf ? { type: opts.hookOf(specs.length), caption: 'X' } : undefined;
+      return { outcome: outcome(order[seed % 3], { seed }), resultTime: 76, videoSeconds: 84.4, duration: 86, sceneLines: 9, forcedArrivals: 0, hook };
     },
     startRender: (_req, o) => {
       const job = {
@@ -421,10 +434,23 @@ function harness(opts: { renderFails?: boolean } = {}) {
     await flush();
     return store.readDraft()!;
   };
-  return { svc, store, out, root, episode, flush, setUpload: (m: 'ok' | 'fail') => (uploadMode = m) };
+  return { svc, store, out, root, episode, flush, specs, setUpload: (m: 'ok' | 'fail') => (uploadMode = m) };
 }
 
 describe('smart power grid workflow', () => {
+  it("remembers each episode's hook type and hands the latest ones (newest first) to the next race, also to its render", async () => {
+    const h = harness({ hookOf: (n) => ['free-fall', 'book-theft', 'calc-lead'][(n - 1) % 3] });
+    for (let i = 0; i < 3; i++) await h.episode();
+    expect(h.store.read().episodes.map((e) => e.hookType)).toEqual(['free-fall', 'book-theft', 'calc-lead']);
+    expect(h.specs.map((s) => s.recentHooks)).toEqual([[], ['free-fall'], ['book-theft', 'free-fall']]);
+    h.svc.generateScript({ mode: 'smart' });
+    h.svc.approveScript();
+    await h.svc.simulate();
+    const d = h.store.readDraft()!;
+    expect(d.race!.recentHooks).toEqual(['calc-lead', 'book-theft', 'free-fall']);
+    expect((h.svc.renderRequest(d).settings.params as { smart: SmartEpisodeSpec }).smart.recentHooks).toEqual(['calc-lead', 'book-theft', 'free-fall']);
+  });
+
   it('names files power-quest-smart-000001-YYYY-MM-DD-HHMMSS.mp4', () => {
     expect(smartFileName(1, new Date(2026, 11, 22, 9, 5, 7))).toBe('power-quest-smart-000001-2026-12-22-090507.mp4');
   });

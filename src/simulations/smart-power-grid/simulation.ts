@@ -10,17 +10,62 @@ import { drawCharacter, type Mood } from '../power-quest/characters';
 import { drawSkillIcon, withAlpha } from '../power-quest/icons';
 import { PreRaceScene, timeScene, type SceneLocation } from '../power-quest/scene';
 import { calculate, FIRST_FINISH_ID, isImportant, RARITY_COLOR, RARITY_RANK, skill, type CalcStep } from '../power-quest/skills';
-import { drawTrophy, fitText, PowerQuestSimulation, type Cue, type RaceTalkKind } from '../power-quest/simulation';
+import { drawTrophy, fitText, GO_TIME, PowerQuestSimulation, type CalcPlan, type Cue, type RaceTalkKind } from '../power-quest/simulation';
 import type { PlannedConversation } from '../power-quest/dialogue';
-import { raceExchange } from './exchanges';
-import type { SimConfig, SoundEvent } from '../../types/simulation';
+import { raceExchange, raceSolo } from './exchanges';
+import type { RenderAssets, SimConfig, SoundEvent } from '../../types/simulation';
+import { FIXED_DT } from '../../engine/physics/world';
+import { SFX } from '../../engine/audio/sfx';
+import { BREAK_SECONDS } from '../../smart/engine/breakTiming';
+import { petIn } from '../../smart/engine/sfx';
+import { BreakInterlude } from './breakRoom';
+import { effectOf, lineSounds, musicBars } from './lineSounds';
+import { CameraDirector, type ShotCandidates } from './cameraDirector';
+import { HOOK_LEAD, HOOK_SECONDS, pickHook, type HookInput } from './hookDirector';
+import type { HookCandidate, PresentState } from '../../types/presentation';
 import type { SmartEpisodeSpec, SpecLine } from '../../smart/types';
-import { arenaState, gapLine, shareRanks, planSimultaneous, simultaneousBudget, type ArenaFighter, type ArenaState, type SimultaneousPlan } from './calc';
+import { arenaState, boardPlaces, gapLine, shareRanks, stepApplyAt, planSimultaneous, simultaneousBudget, type ArenaFighter, type ArenaState, type SimultaneousPlan } from './calc';
 
 /** the opening starts at once: a character is on screen from the first frame */
 const OPENING = 0.15;
-/** shares of the ending: victory, reaction, cliffhanger */
-const PHASE = [0.31, 0.64] as const;
+/** reading time of an ending line: typing is instant, so only the words count */
+const readSeconds = (text: string): number => 0.85 + text.length * 0.034;
+
+/**
+ * When the reaction and the cliffhanger start, as shares of the ending: every scene gets the time its lines need,
+ * so no line is cut and nobody stands around in silence after a short one.
+ */
+export function endingPhases(spec: Pick<SmartEpisodeSpec, 'victory' | 'reaction' | 'cliffhanger'> | null | undefined): [number, number] {
+  if (!spec) return [0.31, 0.64];
+  const v = 0.3 + Math.max(1.9, readSeconds(spec.victory[0]?.text ?? ''));
+  const r = spec.reaction.slice(0, 2).reduce((a, l) => a + readSeconds(l.text), 0);
+  const c = Math.max(2.7, 0.8 + readSeconds(spec.cliffhanger.text));
+  const sum = v + r + c;
+  return [v / sum, (v + r) / sum];
+}
+export { musicBars } from './lineSounds';
+
+/** runs `draw` with every text call muted (labels, names, numbers) */
+function withoutText(ctx: CanvasRenderingContext2D, draw: () => void): void {
+  const c = ctx as unknown as Record<string, unknown>;
+  const none = () => undefined;
+  c.fillText = none;
+  c.strokeText = none;
+  try {
+    draw();
+  } finally {
+    // back to the prototype's methods
+    delete c.fillText;
+    delete c.strokeText;
+  }
+}
+
+/** the break comes once the leader is this far down the course; from the second value on nothing delays it */
+const BREAK_WAY = 0.42;
+const BREAK_WAY_LATEST = 0.6;
+/** seconds between two crowd laughs on the track */
+const LAUGH_GAP = 9;
+const NO_SHOT: ShotCandidates = { talker: -1, talkerFar: false, event: -1, eventWeight: 0, visible: () => false };
 const LOCATIONS: Array<Exclude<SceneLocation, 'none'>> = ['starting-line', 'waiting-room', 'office'];
 
 /** the scene with the line sounds of the script (cheer, sting, boing, chime) */
@@ -40,22 +85,15 @@ class EpisodeScene extends PreRaceScene {
       hook: spec.hook.text ? { text: spec.hook.text, speaker: spec.hook.speaker, mood: spec.hook.mood } : null,
       scale: 1.15,
       listeners: true,
+      fast: true,
     });
   }
 
   sounds(): SoundEvent[] {
     // the text appears almost at once: a few soft keystrokes per line instead of one per letter
     const out = super.sounds().filter((e) => e.type !== 'type');
-    this.lines.forEach((l, i) => {
-      for (let k = 0; k < 3; k++) out.push({ type: 'type', time: l.t0 + ((l.typeEnd - l.t0) * k) / 3, intensity: 0.75, variant: (k + i) % 4 });
-    });
-    this.lines.forEach((l, i) => {
-      const s = this.extra[i]?.sound;
-      if (!s) return;
-      const map = { cheer: ['win', 0.35, 2], sting: ['break', 0.5, 1], boing: ['press', 0.6, 3], chime: ['checkpoint', 0.6, 6] } as const;
-      const [type, intensity, variant] = map[s];
-      out.push({ type, time: l.t0 + 0.05, intensity, variant });
-    });
+    out.push(...lineSounds(this.lines, this.extra));
+    out.push(...musicBars(0, 0, this.seconds));
     return out.sort((a, b) => a.time - b.time);
   }
 }
@@ -66,9 +104,275 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
   /** texts the race exchanges have used this race, so no exchange line repeats */
   private exchangeUsed = new Set<string>();
 
+  /** the race camera: close-ups on speakers and big moments (drawing only) */
+  director: CameraDirector | null = null;
+
+  /** the break in the middle of the race (played by the countdown wrapper while this race is frozen) */
+  interlude: BreakInterlude | null = null;
+  /** the race when the black hole came: track order (leader first) and the power so far */
+  breakState: { t: number; order: number[]; power: number[] } | null = null;
+
   constructor(config: SimConfig<'power-quest'>) {
     super(config);
     this.overtakeTalk = true;
+    const lines = this.p.smart?.breakRoom;
+    if (lines)
+      this.interlude = new BreakInterlude(this.cast, lines, this.width, this.height, {
+        ready: () => this.breakReady(),
+        begin: () => this.beginBreak(),
+        drawRace: (ctx, assets) => this.drawWorld(ctx, assets),
+      });
+  }
+
+  // ---- the break: this race only says when, everything else happens while it is frozen ---------------------------
+
+  /** how far down the course ball i is (0–1) */
+  private wayOf(i: number): number {
+    return (this.heroes[i].body.y - this.startY) / Math.max(1, this.arenaY - this.startY);
+  }
+
+  private breakReady(): boolean {
+    if (!this.started || this.ceremonyStart >= 0) return false;
+    const way = Math.max(...this.heroes.map((_, i) => this.wayOf(i)));
+    if (way < BREAK_WAY) return false;
+    if (way >= BREAK_WAY_LATEST) return true;
+    // not in the middle of a sentence, a flight or a free fall
+    return !this.talk.busy(this.time) && !this.flights.size && !this.ghosts.size && this.time >= this.freeFallUntil;
+  }
+
+  private beginBreak(): Array<{ x: number; y: number; r: number }> {
+    const order = this.heroes.map((_, i) => i).sort((a, b) => this.heroes[b].body.y - this.heroes[a].body.y || a - b);
+    this.breakState = { t: this.time, order, power: this.heroes.map((_, i) => calculate(this.powerIds(i), this.p.startPower).final) };
+    const v = this.director?.view() ?? { z: 1, left: 0, top: 0 };
+    return this.heroes.map((h, i) => {
+      const p = this.screenPos(i);
+      return { x: (p.x - v.left) * v.z, y: (p.y - v.top) * v.z, r: h.body.boundR * v.z };
+    });
+  }
+
+  // ---- reactions to what is said on the track --------------------------------------------------------------------
+
+  private heardLine: unknown = null;
+  private laughAt = -1;
+  private lastLaugh = -Infinity;
+  /** the crowd laughs at a comeback, and a line about a dog or a cat is answered by one (sound only) */
+  private reactToLines(t: number): void {
+    const say = (variant: number, intensity: number) => this.events.push({ type: 'cue', time: t, intensity, variant });
+    if (this.laughAt >= 0 && t >= this.laughAt) {
+      this.laughAt = -1;
+      if (this.ceremonyStart < 0 || t < this.ceremonyStart) say(SFX.laugh, 0.4);
+    }
+    const line = this.talk.current(t);
+    if (line === this.heardLine) return;
+    this.heardLine = line;
+    if (!line) return;
+    const pet = petIn(line.text);
+    if (pet) say(SFX[pet], 0.55);
+    // the second voice of an exchange has the punchline
+    const reply = this.talk.lines.some((l) => l !== line && l.conv === line.conv && l.who !== line.who && l.end <= line.start && line.start - l.end < 0.6);
+    if (reply && !pet && t - this.lastLaugh > LAUGH_GAP) {
+      this.lastLaugh = t;
+      this.laughAt = line.start + (line.end - line.start) * 0.6;
+    }
+  }
+
+  // ---- hook director: the race's best moment opens the video (read after the race is over) --------------------
+
+  hookInput(): HookInput {
+    return {
+      names: this.heroes.map((h) => h.comp.name),
+      colors: this.heroes.map((h) => h.comp.color),
+      goTime: GO_TIME,
+      books: this.bookLog.map((b) => ({ ...b })),
+      freefalls: this.specials.filter((s) => s.kind === 'freefall' && s.used >= 0).map((s) => ({ hero: s.by, t: s.used })),
+      moments: this.chatter.filter((c) => c.kind === 'overtake' || c.kind === 'close').map((c) => ({ kind: c.kind, hero: c.hero, t: c.t })),
+      lines: this.talk.lines.map((l) => ({ start: l.start, end: l.end })),
+      ...(this.breakState ? { breakAt: this.breakState.t } : {}),
+      legendary: this.popups
+        .filter((p) => p.skill.rarity === 'legendary' || p.skill.rarity === 'mythical')
+        .map((p) => ({ hero: p.hero, t: p.t, rarity: p.skill.rarity, name: p.skill.name })),
+      firstFinish: this.firstFinish >= 0 && this.heroes[this.firstFinish]?.arrived >= 0 ? { hero: this.firstFinish, t: this.heroes[this.firstFinish].arrived } : null,
+    };
+  }
+
+  /** the opening hook (the presentation places it in the video): only once the race is decided */
+  hookMoment(): HookCandidate | null {
+    if (this.ceremonyEnd < 0) return null;
+    const m = pickHook(this.hookInput(), this.p.smart?.recentHooks ?? []);
+    return m ? { t: m.t, lead: HOOK_LEAD, seconds: HOOK_SECONDS, kind: m.kind, type: m.type, hero: m.hero, caption: m.caption, sub: m.sub, color: m.color } : null;
+  }
+
+  // ---- camera director ------------------------------------------------------------------------------------------
+
+  protected afterStep(): void {
+    super.afterStep();
+    const t = this.time;
+    this.talkAboutBet(t);
+    this.reactToLines(t);
+    const d = (this.director ??= new CameraDirector(this.width, this.height));
+    // close-ups only while racing, and back to wide well before the arena takes over
+    const active = this.started && t > 1.2 && (this.ceremonyStart < 0 || t < this.ceremonyStart - 0.7);
+    d.step(t, FIXED_DT, active, active ? this.shotCandidates(t) : NO_SHOT, (i) => this.screenPos(i));
+  }
+
+  /** the episode's bet on the track: once after a third of the course, again near the end if the race has turned */
+  private betSaid: 'ahead' | 'behind' | '' = '';
+  private talkAboutBet(t: number): void {
+    const th = this.p.smart?.thread;
+    if (!th || !this.started || this.ceremonyStart >= 0) return;
+    // told only in the break room: before that nobody knows what they are talking about
+    if (!this.p.smart!.opening.length && !this.breakState) return;
+    const f = this.heroes[th.focus];
+    const o = this.heroes[th.other];
+    // nobody talks about the bet once one of them is home
+    if (!f || !o || f.arrived >= 0 || o.arrived >= 0 || this.talk.busy(t)) return;
+    const way = (f.body.y - this.startY) / Math.max(1, this.arenaY - this.startY);
+    if (way < (this.betSaid ? 0.72 : 0.33) || way > 0.95) return;
+    // in front = the focus leads the other one on the track
+    const now = f.body.y >= o.body.y ? 'ahead' : 'behind';
+    if (now === this.betSaid) return;
+    const lines = th[now].map((l) => ({ who: this.cast[l.speaker].key, text: l.text, mood: l.mood, dur: Math.max(1.7, readSeconds(l.text) + 0.3) }));
+    if (this.talk.submit({ id: `bet-${now}`, priority: 70, lines }, t)) {
+      this.betSaid = now;
+      this.emit('cue', 0.35, 6 + th.focus);
+    }
+  }
+
+  private screenPos(i: number): { x: number; y: number } {
+    const b = this.heroes[i].body;
+    return { x: b.x + this.width / 2 - this.camX, y: b.y + this.height / 2 - this.camY };
+  }
+
+  /** what the race offers the camera now: the speaker (and whether far ahead / behind) and the biggest recent event */
+  private shotCandidates(t: number): ShotCandidates {
+    const H = this.height;
+    const line = this.talk.current(t);
+    const talker = line ? this.cast.findIndex((c) => c.key === line.who) : -1;
+    let talkerFar = false;
+    if (talker >= 0) {
+      const others = this.heroes.filter((_, i) => i !== talker).map((h) => h.body.y);
+      const y = this.heroes[talker].body.y;
+      // far ahead (down the course) or far behind the nearest other ball
+      talkerFar = others.length > 0 && (y - Math.max(...others) > H * 0.3 || Math.min(...others) - y > H * 0.3);
+    }
+    let event = -1;
+    let eventWeight = 0;
+    const offer = (hero: number, w: number) => {
+      if (hero >= 0 && w > eventWeight) {
+        event = hero;
+        eventWeight = w;
+      }
+    };
+    // a real flight (Wings), not a short guided lane entry
+    for (const [body, fl] of this.flights)
+      if (fl.dur >= 1 && t >= fl.t0 && t < fl.t0 + fl.dur)
+        offer(
+          this.heroes.findIndex((h) => h.body === body),
+          5,
+        );
+    for (const sp of this.specials) if (sp.used >= 0 && t - sp.used < 2) offer(sp.by, sp.kind === 'freefall' ? 4.5 : 2.5);
+    for (let i = this.heroes.length - 1; i >= 0; i--) {
+      const a = this.heroes[i].arrived;
+      if (a >= 0 && t - a < 1.4 && this.firstFinish === i) offer(i, 4);
+    }
+    for (let k = this.popups.length - 1; k >= 0 && t - this.popups[k].t < 1.4; k--) if (this.popups[k].big) offer(this.popups[k].hero, 3.5);
+    for (let k = this.bookLog.length - 1; k >= 0 && t - this.bookLog[k].t < 1.5; k--) offer(this.bookLog[k].hero, this.bookLog[k].outcome === 'nothing' ? 1.5 : 3);
+    const visible = (i: number) => {
+      const h = this.heroes[i];
+      if (!h || !h.body.alive || (h.arrived >= 0 && t - h.arrived > 1.4)) return false;
+      const p = this.screenPos(i);
+      return p.y > 90 && p.y < H - 90 && p.x > 0 && p.x < this.width;
+    };
+    return { talker, talkerFar, event, eventWeight, visible };
+  }
+
+  /**
+   * Positions for the presentation overlays (the leader ring, the finish line) through the director's zoom, so a
+   * ring is drawn around the ball, never at the spot the ball would have without the close-up.
+   */
+  presentState(): PresentState | null {
+    const st = super.presentState();
+    const v = this.director?.view();
+    if (!st || !v || v.z <= 1.001) return st;
+    const X = (x: number) => (x - v.left) * v.z;
+    const Y = (y: number) => (y - v.top) * v.z;
+    return {
+      ...st,
+      finish: st.finish ? { x0: X(st.finish.x0), y0: Y(st.finish.y0), x1: X(st.finish.x1), y1: Y(st.finish.y1) } : undefined,
+      competitors: st.competitors.map((c) => ({ ...c, x: X(c.x), y: Y(c.y), r: c.r * v.z })),
+    };
+  }
+
+  /** the world through the director's zoom; the screen panels (board, arena, ending) are drawn unzoomed on top */
+  drawWorld(ctx: CanvasRenderingContext2D, assets: RenderAssets): void {
+    const v = this.director?.view() ?? { z: 1, left: 0, top: 0 };
+    const t = this.time;
+    this.deferPanels = true;
+    ctx.save();
+    ctx.scale(v.z, v.z);
+    ctx.translate(-v.left, -v.top);
+    if (this.cleanView) withoutText(ctx, () => super.drawWorld(ctx, assets));
+    else super.drawWorld(ctx, assets);
+    ctx.restore();
+    this.deferPanels = false;
+    if (this.cleanView) this.drawSpotlight(ctx, v);
+    if (this.ceremonyStart < 0 || t < this.ceremonyStart) this.drawDialogs(ctx, t, { ...v, font: this.cleanView ? 52 : v.z > 1.05 ? 36 : 30 });
+    if (!this.cleanView) this.drawScreenPanels(ctx, t);
+  }
+
+  /**
+   * The opening hook's shot: a tight close-up that follows one character, lit from above, with every text and
+   * panel gone except what the characters say. Set on the hook clip's own copy of the race (drawing only).
+   */
+  setHookShot(hero: number): void {
+    this.cleanView = true;
+    this.director ??= new CameraDirector(this.width, this.height);
+    this.director.follow = hero;
+  }
+
+  /** a beam from the top of the frame onto the followed character; everything else falls into the dark */
+  private drawSpotlight(ctx: CanvasRenderingContext2D, v: { z: number; left: number; top: number }): void {
+    const i = this.director?.follow ?? -1;
+    if (i < 0) return;
+    const p = this.screenPos(i);
+    const x = (p.x - v.left) * v.z;
+    const y = (p.y - v.top) * v.z;
+    const W = this.width;
+    const H = this.height;
+    const R = this.r * v.z;
+    ctx.save();
+    const dark = ctx.createRadialGradient(x, y, R * 2.2, x, y, R * 11);
+    dark.addColorStop(0, 'rgba(4,3,14,0)');
+    dark.addColorStop(0.45, 'rgba(4,3,14,0.45)');
+    dark.addColorStop(1, 'rgba(4,3,14,0.74)');
+    ctx.fillStyle = dark;
+    ctx.fillRect(0, 0, W, H);
+    // the beam: narrow at the top, as wide as the pool of light at the character
+    ctx.globalCompositeOperation = 'lighter';
+    const top = W / 2 + (x - W / 2) * 0.6;
+    const LAYERS = 14;
+    for (let k = 1; k <= LAYERS; k++) {
+      // many thin layers: a soft edge instead of a hard triangle, fading out below the character
+      const w = k / LAYERS;
+      const beam = ctx.createLinearGradient(0, 0, 0, y + R * 1.6);
+      beam.addColorStop(0, 'rgba(255,240,205,0.035)');
+      beam.addColorStop(0.75, 'rgba(255,240,205,0.022)');
+      beam.addColorStop(1, 'rgba(255,240,205,0)');
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(top - R * 0.8 * w, 0);
+      ctx.lineTo(top + R * 0.8 * w, 0);
+      ctx.lineTo(x + R * 3 * w, y + R * 1.6);
+      ctx.lineTo(x - R * 3 * w, y + R * 1.6);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const pool = ctx.createRadialGradient(x, y, 0, x, y, R * 3.6);
+    pool.addColorStop(0, 'rgba(255,240,205,0.16)');
+    pool.addColorStop(1, 'rgba(255,240,205,0)');
+    ctx.fillStyle = pool;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
   }
 
   /**
@@ -150,7 +454,7 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
   protected raceExchange(kind: RaceTalkKind, hero: number, other: number, pick: (n: number) => number): PlannedConversation | null {
     const a = this.cast[hero];
     const b = this.cast[other];
-    return a && b ? raceExchange(kind, a, b, pick, this.exchangeUsed) : null;
+    return a && b ? (raceExchange(kind, a, b, pick, this.exchangeUsed) ?? raceSolo(kind, a.key, pick, this.exchangeUsed)) : null;
   }
 
   get spec(): SmartEpisodeSpec {
@@ -159,7 +463,7 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
 
   /** leaves room for slow motion, so the ending is never cut by the video length */
   protected timelineSeconds(): number {
-    return this.duration - (this.cinema.slowMotion ? this.cinema.slowMaxSeconds + 0.6 : 0.6);
+    return this.duration - (this.p.smart?.breakRoom ? BREAK_SECONDS : 0) - (this.cinema.slowMotion ? this.cinema.slowMaxSeconds + 0.6 : 0.6);
   }
 
   protected calcBudget(_n: number, k: number): number {
@@ -227,8 +531,28 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     cues.push({ t: this.ceremonyEnd, fn: () => this.emit('win', 1, 1) });
     // the ending's beats: reaction and cliffhanger
     const ce = this.celebSeconds;
-    cues.push({ t: this.ceremonyEnd + ce * PHASE[0], fn: () => this.emit('press', 0.5, 2) });
-    cues.push({ t: this.ceremonyEnd + ce * PHASE[1], fn: () => this.emit('cue', 0.9, 5) });
+    const phase = endingPhases(this.p.smart);
+    cues.push({ t: this.ceremonyEnd + ce * phase[0], fn: () => this.emit('press', 0.5, 2) });
+    cues.push({ t: this.ceremonyEnd + ce * phase[1], fn: () => this.emit('cue', 0.9, 5) });
+    // the lines' own effects (a laughing crowd, a dog, a cat): pushed directly, never throttled
+    const spec = this.p.smart;
+    if (spec) {
+      const effect = (sound: SpecLine['sound'], t0: number, t1: number) => {
+        const e = effectOf(sound === 'cheer' ? '' : sound, t0, t1);
+        if (e) cues.push({ t: e.time, fn: () => this.events.push({ ...e, time: this.time }) });
+      };
+      effect(spec.victory[0]?.sound, this.ceremonyEnd + 0.3, this.ceremonyEnd + ce * phase[0]);
+      const shown = spec.reaction.slice(0, 2);
+      const sum = shown.reduce((a, l) => a + readSeconds(l.text), 0);
+      let at = this.ceremonyEnd + ce * phase[0];
+      for (const l of shown) {
+        const dur = (ce * (phase[1] - phase[0]) * readSeconds(l.text)) / sum;
+        effect(l.sound, at, at + dur);
+        at += dur;
+      }
+    }
+    // background music under the ending (pushed directly: music bars are never throttled and never block a cue)
+    for (const bar of musicBars(1, this.ceremonyEnd + 0.6, this.ceremonyEnd + ce)) cues.push({ t: bar.time, fn: () => this.events.push({ ...bar, time: this.time }) });
     cues.sort((a, b) => a.t - b.t);
     this.cues = cues;
     this.cueIdx = 0;
@@ -259,17 +583,26 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     ctx.fillText('FINAL POWER SHOWDOWN', W / 2, titleY);
     // status: who leads now (or the official result)
     this.drawArenaStatus(ctx, t, st, W / 2, land ? 112 : 200);
-    // the four fighters in fixed places (Rex, Carlos / Robin, Joye): positions never change with the ranking
+    // the board: one card per fighter, standing in power order; a card slides to its new place when the ranking
+    // changes (portrait: rows top to bottom; landscape: columns left to right)
     const n = st.fighters.length;
-    const cols = land ? n : 2;
-    const rows = Math.ceil(n / cols);
-    const top = land ? 150 : 260;
-    const bottom = H - (land ? 120 : 250);
-    const cw = W / cols;
-    const ch = (bottom - top) / rows;
+    const top = land ? 150 : 250;
+    const bottom = H - (land ? 116 : 236);
+    const gap = 14;
+    const places = boardPlaces(sim, t, this.p.startPower);
     const maxAbs = Math.max(1, ...this.calc.map((c) => Math.abs(c.final)), ...st.fighters.map((f) => Math.abs(f.shown)));
-    const order = [...st.fighters].sort((a, b) => a.ci - b.ci);
-    order.forEach((f, i) => this.drawFighter(ctx, t, f, st, (i % cols) * cw, top + Math.floor(i / cols) * ch, cw, ch, maxAbs));
+    // the moving cards are drawn last, so a climbing card passes over the others
+    const drawOrder = [...st.fighters].sort((a, b) => Math.abs(places.get(a.ci)!.moving) - Math.abs(places.get(b.ci)!.moving) || a.ci - b.ci);
+    for (const f of drawOrder) {
+      const p = places.get(f.ci)!;
+      if (land) {
+        const cw = (W - 40 - gap * (n - 1)) / n;
+        this.drawFighter(ctx, t, f, st, 20 + p.place * (cw + gap), top, cw, bottom - top, maxAbs, p.moving);
+      } else {
+        const rh = (bottom - top - gap * (n - 1)) / n;
+        this.drawFighter(ctx, t, f, st, 30, top + p.place * (rh + gap), W - 60, rh, maxAbs, p.moving);
+      }
+    }
     // the top two and the real gap between them
     this.drawGapBar(ctx, st, W / 2, H - (land ? 60 : 150), Math.min(W - 80, 900));
     ctx.restore();
@@ -342,8 +675,12 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     ctx.restore();
   }
 
-  /** one fighter: big character, name, the animated power (the main number), rank, the skill applied now */
-  private drawFighter(ctx: CanvasRenderingContext2D, t: number, f: ArenaFighter, st: ArenaState, x: number, y: number, w: number, h: number, maxAbs: number): void {
+  /**
+   * One fighter card: character, name, the animated power (the main number), rank, the step being applied now and
+   * the whole calculation so far (every applied step with its real change). (x, y, w, h) is the card's place on
+   * the board; it slides when the ranking changes.
+   */
+  private drawFighter(ctx: CanvasRenderingContext2D, t: number, f: ArenaFighter, st: ArenaState, x: number, y: number, w: number, h: number, maxAbs: number, moving: number): void {
     const hero = this.heroes[f.ci];
     const color = hero.comp.color;
     const land = this.landscape;
@@ -356,20 +693,29 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     const special = s ? s.activation !== 'normal' : false;
     const legendary = !!s && (s.skill.rarity === 'legendary' || s.skill.rarity === 'mythical');
     const fresh = s ? Math.max(0, 1 - f.stepAge / 0.9) : 0;
-    const cx = x + w / 2;
-    const r = Math.min(w * 0.24, h * 0.2, land ? 120 : 140);
-    const cy = y + r + (land ? 30 : 40);
-    // mood from what really happens
+    // layout: portrait = a full-width row (character left, numbers right, calculation below);
+    // landscape = a column (character on top, numbers, calculation list under it)
+    const r = land ? Math.min(w * 0.2, 78) : Math.min(h * 0.26, 88);
+    const cx = land ? x + w / 2 : x + 24 + r * 1.25;
+    const cy = land ? y + 34 + r : y + 26 + r;
     let mood: Mood = f.leader ? 'smug' : 'normal';
     if (s && fresh > 0) mood = neg || s.activation === 'conflict' ? 'shock' : special || legendary ? 'happy' : mood;
     if (reveal) mood = winner ? 'happy' : last ? 'angry' : 'normal';
     ctx.save();
-    if (reveal && !winner) ctx.globalAlpha *= 0.78;
-    // leader / winner halo
+    // the card
+    const glow = f.leader || winner;
+    ctx.fillStyle = glow ? 'rgba(255,216,77,0.1)' : 'rgba(255,255,255,0.06)';
+    ctx.strokeStyle = glow ? '#ffd84d' : withAlpha(color, 0.55);
+    ctx.lineWidth = glow ? 5 : 3;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 26);
+    ctx.fill();
+    ctx.stroke();
+    if (reveal && !winner) ctx.globalAlpha *= 0.8;
     if (f.leader || winner) {
       const hr = r * (1.45 + 0.05 * Math.sin(t * 6));
       const g = ctx.createRadialGradient(cx, cy, r * 0.6, cx, cy, hr);
-      g.addColorStop(0, withAlpha(winner ? '#ffd84d' : color, 0.55));
+      g.addColorStop(0, withAlpha(winner ? '#ffd84d' : color, 0.5));
       g.addColorStop(1, withAlpha(winner ? '#ffd84d' : color, 0));
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -381,32 +727,31 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
       const ec = s.activation === 'combo' ? '#ffd84d' : s.activation === 'conflict' || neg ? '#ff5a6e' : legendary ? RARITY_COLOR[s.skill.rarity] : '#5dffa0';
       const big = special || legendary;
       ctx.strokeStyle = withAlpha(ec, fresh);
-      ctx.lineWidth = big ? 14 : 8;
+      ctx.lineWidth = big ? 12 : 7;
       ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.05 + (1 - fresh) * (big ? 0.9 : 0.5)), 0, Math.PI * 2);
+      ctx.arc(cx, cy, r * (1.05 + (1 - fresh) * (big ? 0.7 : 0.4)), 0, Math.PI * 2);
       ctx.stroke();
       if (big) {
         ctx.fillStyle = withAlpha(ec, 0.8 * fresh);
         for (let k = 0; k < 12; k++) {
           const a = (k / 12) * Math.PI * 2 + f.ci;
-          const d = r * (1.2 + (1 - fresh) * 1.1);
+          const d = r * (1.2 + (1 - fresh) * 0.8);
           ctx.beginPath();
-          ctx.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 7 * fresh + 2, 0, Math.PI * 2);
+          ctx.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 6 * fresh + 2, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     }
-    // shake on a loss of power
     const shake = s && neg && f.stepAge < 0.35 ? Math.sin(f.stepAge * 70) * 8 * (1 - f.stepAge / 0.35) : 0;
-    const bounce = winner ? Math.abs(Math.sin(revAge * 5)) * 16 : 0;
+    const bounce = winner ? Math.abs(Math.sin(revAge * 5)) * 12 : 0;
     drawCharacter(ctx, this.cast[f.ci], cx + shake, cy - bounce, r, { body: true, t, mood, talk: 0, props: true });
-    if (f.leader && !reveal) drawCrown(ctx, cx, cy - r - 18, r * 0.55);
-    if (winner) drawCrown(ctx, cx, cy - r - 18 - bounce, r * 0.65);
-    // rank badge
-    const bx = cx - r - (land ? 34 : 44);
-    const by = y + (land ? 34 : 44);
-    const br = reveal ? (land ? 34 : 40) : land ? 24 : 28;
-    ctx.fillStyle = winner ? '#ffd84d' : reveal ? '#ffffff' : withAlpha(color, 0.9);
+    if (f.leader && !reveal) drawCrown(ctx, cx, cy - r - 14, r * 0.5);
+    if (winner) drawCrown(ctx, cx, cy - r - 14 - bounce, r * 0.6);
+    // rank badge (with a climb / drop arrow while the card moves)
+    const br = reveal ? (land ? 32 : 36) : land ? 24 : 28;
+    const bx = x + br + 10;
+    const by = y + br + 10;
+    ctx.fillStyle = winner ? '#ffd84d' : reveal ? '#ffffff' : withAlpha(color, 0.95);
     ctx.beginPath();
     ctx.arc(bx, by, br, 0, Math.PI * 2);
     ctx.fill();
@@ -415,42 +760,104 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     ctx.textBaseline = 'middle';
     ctx.font = `bold ${Math.round(br * 1.05)}px Arial, sans-serif`;
     ctx.fillText(`#${f.rank}`, bx, by + 2);
+    if (moving !== 0 && !reveal) {
+      ctx.font = `bold ${land ? 26 : 30}px Arial, sans-serif`;
+      ctx.fillStyle = moving > 0 ? '#5dffa0' : '#ff5a6e';
+      ctx.fillText(moving > 0 ? '▲' : '▼', bx, by + br + 22);
+    }
     // name
-    let ty = cy + r + (land ? 34 : 42);
-    ctx.font = `bold ${land ? 34 : 40}px Arial, sans-serif`;
+    const nameY = land ? cy + r + 30 : cy + r + 28;
+    ctx.font = `bold ${land ? 30 : 32}px Arial, sans-serif`;
     ctx.fillStyle = color;
     ctx.lineWidth = 6;
     ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-    ctx.strokeText(hero.comp.name.toUpperCase(), cx, ty);
-    ctx.fillText(hero.comp.name.toUpperCase(), cx, ty);
-    // the power: the biggest number on screen
-    ty += land ? 58 : 74;
-    const fz = Math.round((land ? 66 : 84) * (1 + 0.16 * f.pulse));
+    fitStroked(ctx, hero.comp.name.toUpperCase(), cx, nameY, land ? w - 20 : r * 2.6);
+    // the power: the biggest number on the card
+    const px = land ? x + w / 2 : x + 40 + r * 2.5;
+    const py = land ? nameY + 56 : y + 66;
+    const fz = Math.round((land ? 60 : 78) * (1 + 0.16 * f.pulse));
     ctx.font = `bold ${fz}px Arial, sans-serif`;
+    ctx.textAlign = land ? 'center' : 'left';
     ctx.lineWidth = 8;
-    ctx.strokeText(f.shown.toLocaleString('en-US'), cx, ty);
+    const shown = f.shown.toLocaleString('en-US');
+    ctx.strokeText(shown, px, py);
     ctx.fillStyle = winner ? '#ffd84d' : f.pulse > 0 ? (neg ? '#ff8080' : '#9dffc4') : '#ffffff';
-    ctx.fillText(f.shown.toLocaleString('en-US'), cx, ty);
+    ctx.fillText(shown, px, py);
     // progress bar
-    ty += land ? 46 : 56;
-    const bw = Math.min(w - 60, 380);
+    const barX = land ? x + 24 : px;
+    const barW = land ? w - 48 : x + w - 24 - px;
+    const barY = land ? py + 44 : y + 128;
     ctx.fillStyle = 'rgba(255,255,255,0.14)';
     ctx.beginPath();
-    ctx.roundRect(cx - bw / 2, ty - 7, bw, 14, 7);
+    ctx.roundRect(barX, barY - 6, barW, 12, 6);
     ctx.fill();
     ctx.fillStyle = winner ? '#ffd84d' : color;
     ctx.beginPath();
-    ctx.roundRect(cx - bw / 2, ty - 7, Math.max(14, (bw * Math.max(0, f.shown)) / maxAbs), 14, 7);
+    ctx.roundRect(barX, barY - 6, Math.max(12, (barW * Math.max(0, f.shown)) / maxAbs), 12, 6);
     ctx.fill();
-    // the step being applied: icon, name, its real change
-    ty += land ? 44 : 56;
-    if (s && !reveal) this.drawStepChip(ctx, s, cx, ty, Math.min(w - 24, 470), f.stepAge);
-    else if (f.done && !reveal && st.phase !== 'intro') {
-      ctx.font = `600 ${land ? 24 : 28}px Arial, sans-serif`;
+    // the step being applied now (portrait: beside the power; landscape: under the bar)
+    ctx.textAlign = 'center';
+    if (s && !reveal) {
+      if (land) this.drawStepChip(ctx, s, x + w / 2, barY + 46, w - 24, f.stepAge);
+      else this.drawStepChip(ctx, s, x + w - 24 - 190, y + 66, 380, f.stepAge);
+    } else if (f.done && !reveal && st.phase !== 'intro') {
+      ctx.font = `600 ${land ? 22 : 26}px Arial, sans-serif`;
       ctx.fillStyle = 'rgba(255,255,255,0.6)';
-      ctx.fillText('✓ CALCULATED', cx, ty);
+      if (land) ctx.fillText('✓ CALCULATED', x + w / 2, barY + 46);
+      else ctx.fillText('✓ CALCULATED', x + w - 24 - 190, y + 66);
+    }
+    // the whole calculation so far
+    const plan = this.calc.find((c) => c.ci === f.ci);
+    if (plan) {
+      const listY = land ? barY + 92 : barY + 24;
+      const listX = land ? x + 14 : px;
+      this.drawStepList(ctx, t, plan, f.stepIndex, listX, listY, land ? w - 28 : x + w - 20 - px, y + h - 12 - listY, land ? 1 : 2);
     }
     ctx.restore();
+  }
+
+  /** every step applied so far as small chips (icon, name, ±change), the newest one popping in */
+  private drawStepList(ctx: CanvasRenderingContext2D, t: number, plan: CalcPlan, upTo: number, x: number, y: number, w: number, h: number, cols: number): void {
+    const n = plan.steps.length;
+    if (!n || h < 20) return;
+    const gap = 8;
+    const rows = Math.ceil(n / cols);
+    const ch = Math.min(54, (h - gap * (rows - 1)) / rows);
+    const cw = (w - gap * (cols - 1)) / cols;
+    for (let k = 0; k <= upTo && k < n; k++) {
+      const s = plan.steps[k];
+      const d = s.after - s.before;
+      const age = t - stepApplyAt(plan, k);
+      const pop = age < 0.25 ? 0.7 + 0.3 * (age / 0.25) : 1;
+      const cx = x + (k % cols) * (cw + gap);
+      const cy = y + Math.floor(k / cols) * (ch + gap);
+      const col = s.activation === 'combo' ? '#ffd84d' : s.activation === 'conflict' || d < 0 ? '#ff5a6e' : s.activation === 'warded' ? '#3ddc84' : RARITY_COLOR[s.skill.rarity];
+      ctx.save();
+      ctx.translate(cx + cw / 2, cy + ch / 2);
+      ctx.scale(pop, pop);
+      ctx.fillStyle = age < 0.6 ? withAlpha(col, 0.35) : 'rgba(10,6,24,0.82)';
+      ctx.strokeStyle = withAlpha(col, 0.9);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-cw / 2, -ch / 2, cw, ch, ch / 2);
+      ctx.fill();
+      ctx.stroke();
+      const icon = ch - 8;
+      drawSkillIcon(ctx, s.skill, -cw / 2 + 4 + icon / 2, 0, icon);
+      const val = `${d >= 0 ? '+' : '−'}${Math.abs(d).toLocaleString('en-US')}`;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'right';
+      ctx.font = `bold ${Math.round(ch * 0.52)}px Arial, sans-serif`;
+      ctx.fillStyle = d < 0 ? '#ff8080' : '#7dffb0';
+      ctx.fillText(val, cw / 2 - 12, 1);
+      const vw = ctx.measureText(val).width;
+      ctx.textAlign = 'left';
+      ctx.font = `600 ${Math.round(ch * 0.44)}px Arial, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      const name = s.skill.id === FIRST_FINISH_ID ? 'First finish' : s.activation === 'combo' ? `${s.skill.name} combo` : s.skill.name;
+      fitTextLeft(ctx, name, -cw / 2 + 10 + icon, 1, cw - icon - vw - 30);
+      ctx.restore();
+    }
   }
 
   /** the skill applied now, with its real effect (+N / −N, combo, conflict, legendary) */
@@ -553,16 +960,17 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     // one shared stage (opaque: the track never shows through)
     this.drawStage(ctx, t);
     if (!spec) return;
-    const p1 = ce * PHASE[0];
-    const p2 = ce * PHASE[1];
+    const phase = endingPhases(spec);
+    const p1 = ce * phase[0];
+    const p2 = ce * phase[1];
     const scene = age < p1 ? 0 : age < p2 ? 1 : 2;
     const start = scene === 0 ? 0 : scene === 1 ? p1 : p2;
     const span = scene === 0 ? p1 : scene === 1 ? p2 - p1 : ce - p2;
     const local = age - start;
-    // a quick dip between scenes (never to black)
-    const dip = scene > 0 ? Math.max(0, 1 - local / 0.18) : 0;
+    // a soft cut between scenes: the next one is there at once (no blank beat)
+    const dip = scene > 0 ? Math.max(0, 1 - local / 0.1) : 0;
     ctx.save();
-    ctx.globalAlpha = 1 - dip * 0.85;
+    ctx.globalAlpha = 1 - dip * 0.35;
     if (scene === 0 || (scene === 1 && !spec.reaction.length)) this.drawVictory(ctx, t, scene === 0 ? age : local + p1, scene === 0 ? p1 : p2, spec);
     else if (scene === 1) this.drawConversation(ctx, t, local, span, spec.reaction);
     else this.drawCliffhanger(ctx, t, local, span, spec);
@@ -699,7 +1107,7 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     const shown = lines.filter((l) => this.cast[l.speaker]).slice(0, 2);
     if (!shown.length) return;
     // each line gets a share of the scene by its length (a short line never waits behind a long one)
-    const weights = shown.map((l) => 0.6 + l.text.length / 40);
+    const weights = shown.map((l) => readSeconds(l.text));
     const sum = weights.reduce((a, b) => a + b, 0);
     let acc = 0;
     let cur = 0;
@@ -710,7 +1118,7 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     const lineStart = (shown.slice(0, cur).reduce((a, _, i) => a + weights[i], 0) / sum) * span;
     const la = age - lineStart;
     const speakers = [...new Set(shown.map((l) => l.speaker))];
-    const long = shown.some((l) => l.text.length > (land ? 70 : 46));
+    const long = shown.some((l) => l.text.length > 80);
     const layout: 'pair' | 'close' = speakers.length === 2 && !long ? 'pair' : 'close';
     const floor = H * (land ? 0.78 : 0.7);
     if (layout === 'pair') {
@@ -828,6 +1236,8 @@ export class SmartPowerGridSimulation extends PowerQuestSimulation {
     }
     const lh = fz * 1.12;
     ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     ctx.translate(tx, ty);
     ctx.scale(pop, pop);
     ctx.lineWidth = 10;

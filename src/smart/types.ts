@@ -69,8 +69,25 @@ export const EMOTION_ACTION: Record<Emotion, SceneAction> = {
 export const ACTIONS: readonly SceneAction[] = ['none', 'bounce', 'shake', 'droop', 'lean'];
 
 /** optional sound under a line (mapped to the synthesized sound set) */
-export type LineSound = '' | 'cheer' | 'sting' | 'boing' | 'chime';
-export const LINE_SOUNDS: readonly LineSound[] = ['', 'cheer', 'sting', 'boing', 'chime'];
+export type LineSound = '' | 'cheer' | 'sting' | 'boing' | 'chime' | 'laugh' | 'big laugh' | 'dog' | 'cat';
+export const LINE_SOUNDS: readonly LineSound[] = ['', 'laugh', 'big laugh', 'dog', 'cat', 'cheer', 'sting', 'boing', 'chime'];
+
+/** where the story is told and what opens the video (settings: the default; draft: this episode) */
+export interface EpisodeFormat {
+  /** the conversation before the race */
+  startStory: boolean;
+  /** the black hole and the break room in the middle of the race */
+  midStory: boolean;
+  /** the title over the first two seconds */
+  title: boolean;
+  titleText: string;
+}
+
+export const DEFAULT_TITLE = '4 Players. Random Powers. Only ONE Can Win!';
+export const TITLE_MAX = 80;
+export const DEFAULT_FORMAT: EpisodeFormat = { startStory: false, midStory: true, title: true, titleText: DEFAULT_TITLE };
+/** episodes made before the options existed */
+export const CLASSIC_FORMAT: EpisodeFormat = { startStory: true, midStory: false, title: false, titleText: DEFAULT_TITLE };
 
 export type StoryCategory =
   | 'previous-winner'
@@ -239,6 +256,19 @@ export interface EpisodeScript {
   facts: Record<string, string | number>;
   /** memories, promises, arcs, jokes and relationships the story used (character memory engine) */
   memory?: ScriptMemoryRefs;
+  /** the bet that ties the opening, the race and the ending together (engine/thread.ts) */
+  thread?: StoryThread | null;
+}
+
+export interface StoryThread {
+  /** bet id (library/bets.ts), or '' when the thread is a topic */
+  id: string;
+  /** what the opening argued about (voices/index.ts): the race and the ending stay on it */
+  topic?: string;
+  focus: CharKey;
+  other: CharKey;
+  /** the focus's display name (the race lines address them) */
+  name: string;
 }
 
 // ---- race outcome (frozen after the simulation) ---------------------------------------------------------------------
@@ -268,6 +298,8 @@ export interface RaceOutcome {
   legendary: Partial<Record<CharKey, number>>;
   /** notable race moments (books, first finish, legendary pickups) */
   events: Array<{ t: number; text: string }>;
+  /** the race when the black hole came (track order, leader first, and the power so far); absent without a break */
+  breakRoom?: { t: number; order: CharKey[]; power: Partial<Record<CharKey, number>> };
   /** video length the presentation produces, s */
   videoSeconds: number;
   /** short fingerprint of the result, to verify a re-render reproduces the same race */
@@ -295,6 +327,8 @@ export interface Cliffhanger {
 }
 
 export interface EpisodeEnding {
+  /** the conversation in the break room (written after the simulation, when the standings are known) */
+  breakRoom?: ScriptLine[];
   victory: ScriptLine[];
   reaction: ScriptLine[];
   cliffhanger: { text: string; speaker: CharKey; emotion: Emotion; key: string; category: StoryCategory; chars: CharKey[]; stats: Record<string, number> };
@@ -328,6 +362,10 @@ export interface EpisodeRecord {
   videoBytes: number;
   /** local file removed by the retention rule (history is kept) */
   videoDeleted: boolean;
+  /** where the story was told (absent: before the race) */
+  format?: EpisodeFormat;
+  /** type of the opening hook clip (free-fall, book-theft, …; '' = none) */
+  hookType?: string;
   renderStatus: 'done';
   /** draft that produced it (a commit is applied once) */
   draftId: string;
@@ -353,6 +391,8 @@ export interface SmartSettings {
   /** episodes before the same cliffhanger question may return */
   cliffCooldown: number;
   aspect: '9:16' | '16:9' | '1:1';
+  /** story placement and opening title of a new episode */
+  format: EpisodeFormat;
   /** scheduled story events: on an episode number or a date (YYYY-MM-DD), use this personal event */
   scheduled: Array<{ id: string; episode?: number; date?: string; eventId: string }>;
 }
@@ -364,6 +404,7 @@ export const DEFAULT_SMART_SETTINGS: SmartSettings = {
   eventCooldown: 18,
   cliffCooldown: 10,
   aspect: '9:16',
+  format: DEFAULT_FORMAT,
   scheduled: [],
 };
 
@@ -386,4 +427,18 @@ export interface SmartEpisodeSpec {
   victory: SpecLine[];
   reaction: SpecLine[];
   cliffhanger: { text: string; speaker: number; mood: Mood };
+  /** the opening title ('' = none) */
+  title?: string;
+  /** the break in the middle of the race (absent = no break); its length is fixed, whatever is said */
+  breakRoom?: SpecLine[];
+  /** hook types of the latest episodes, newest first (the opening hook avoids them) */
+  recentHooks?: string[];
+  /** the episode's bet on the track: said when the focus is in front / behind (drawing only) */
+  thread?: { focus: number; other: number; ahead: ThreadSay[]; behind: ThreadSay[] };
+}
+
+export interface ThreadSay {
+  speaker: number;
+  text: string;
+  mood: Mood;
 }

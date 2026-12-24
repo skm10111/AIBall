@@ -10,6 +10,7 @@ import { useGenStore } from '../../store/useGenStore';
 import { useJobStore } from '../../store/useJobStore';
 import {
   ACTIONS,
+  CLASSIC_FORMAT,
   CHAR_KEYS,
   EMOTIONS,
   LINE_SOUNDS,
@@ -22,6 +23,7 @@ import {
 } from '../../smart/types';
 import { CHAR_COLOR, Name, ProfileEditor, SmartSettingsPanel } from './SmartPanels';
 import { CharAvatar, EpisodeCards, NextHook, ResetPanel, Standings, Stepper, Tabs } from './SmartLayout';
+import { StoryFormat } from './StoryFormat';
 import { MemoryReview, UniversePanel } from './UniversePanel';
 
 const notify = (level: 'info' | 'error', m: string) => useJobStore.getState().notify(level, m);
@@ -154,6 +156,9 @@ function Start({ ov, run, completed, onChange }: { ov: SmartOverview; run: (p: P
             <h2 className="text-lg font-bold text-white">Create episode {ov.nextEpisode}</h2>
           </div>
         </div>
+        <div className="mb-4">
+          <StoryFormat value={ov.settings.format} onChange={(patch) => run(smartApi.updateSettings({ format: { ...ov.settings.format, ...patch } }))} />
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex overflow-hidden rounded-md border border-white/10">
             {(['smart', 'manual'] as const).map((m) => (
@@ -216,6 +221,7 @@ function ScriptStage({ ov, d, run }: { ov: SmartOverview; d: Draft; run: (p: Pro
   };
   const save = () => smartApi.updateScript({ lines: local.lines, hook: local.hook, focus: local.focus, mode: local.mode, stakes: local.stakes });
   const secs = s.seconds;
+  const format = d.format ?? CLASSIC_FORMAT;
   const tone = secs >= 10 && secs <= 15 ? 'text-emerald-300' : secs <= 20 ? 'text-amber-300' : 'text-rose-300';
   return (
     <Card
@@ -237,6 +243,17 @@ function ScriptStage({ ov, d, run }: { ov: SmartOverview; d: Draft; run: (p: Pro
         </div>
       }
     >
+      <div className="mb-4">
+        <StoryFormat value={format} onChange={(patch) => run(smartApi.updateFormat(patch))} />
+        {!format.startStory && format.midStory && (
+          <p className="mt-2 text-xs text-zinc-400">
+            This story is told in the break room, in the middle of the race. After the simulation you get the version that fits the 10 seconds and can edit it.
+          </p>
+        )}
+        {format.startStory && format.midStory && (
+          <p className="mt-2 text-xs text-zinc-400">The break room gets its own lines about the race so far. You can edit them after the simulation.</p>
+        )}
+      </div>
       <div className="space-y-2">
         {local.lines.map((l, i) => (
           <div key={l.id} className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/5 bg-black/20 p-2">
@@ -362,16 +379,14 @@ function ScriptStage({ ov, d, run }: { ov: SmartOverview; d: Draft; run: (p: Pro
           </>
         )}
       </div>
-      <p className="mt-2 text-xs text-zinc-500">
-        The race is simulated once and its result is frozen. The opening plays before the countdown, so changing it later means Regenerate Race.
-      </p>
+      <p className="mt-2 text-xs text-zinc-500">The race is simulated once and its result is frozen. Changing the story or its place later means Regenerate Race.</p>
     </Card>
   );
 }
 
 // ---- ending -----------------------------------------------------------------------------------------------------
 
-function LinesEditor({ ov, lines, onChange }: { ov: SmartOverview; lines: ScriptLine[]; onChange: (l: ScriptLine[]) => void }) {
+function LinesEditor({ ov, lines, sounds = false, onChange }: { ov: SmartOverview; lines: ScriptLine[]; sounds?: boolean; onChange: (l: ScriptLine[]) => void }) {
   return (
     <div className="space-y-1.5">
       {lines.map((l, i) => (
@@ -396,6 +411,25 @@ function LinesEditor({ ov, lines, onChange }: { ov: SmartOverview; lines: Script
               </option>
             ))}
           </select>
+          {sounds && (
+            <>
+              <select
+                className="input"
+                title="Sound"
+                value={l.sound}
+                onChange={(e) => onChange(lines.map((x, j) => (j === i ? { ...x, sound: e.target.value as ScriptLine['sound'] } : x)))}
+              >
+                {LINE_SOUNDS.map((x) => (
+                  <option key={x} value={x}>
+                    {x || 'no sound'}
+                  </option>
+                ))}
+              </select>
+              <button className="px-1 text-zinc-500 hover:text-rose-300" title="Remove line" onClick={() => onChange(lines.filter((_, j) => j !== i))}>
+                ✕
+              </button>
+            </>
+          )}
         </div>
       ))}
     </div>
@@ -411,6 +445,7 @@ function EndingStage({ ov, d, run }: { ov: SmartOverview; d: Draft; run: (p: Pro
   const dirty = JSON.stringify(local) !== JSON.stringify(e);
   const P = ov.profiles;
   const next = ov.retention.nextToDelete;
+  const format = d.format ?? CLASSIC_FORMAT;
   return (
     <Card title={`Episode ${d.episode}: result (frozen) and ending`}>
       <div className="grid gap-4 md:grid-cols-2">
@@ -445,6 +480,13 @@ function EndingStage({ ov, d, run }: { ov: SmartOverview; d: Draft; run: (p: Pro
           </Button>
         </div>
         <div className="space-y-3 text-sm">
+          {format.midStory && (
+            <div>
+              <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">Break room (10 s, middle of the race)</div>
+              {o.breakRoom && <div className="mb-1 text-xs text-zinc-500">On the track when the black hole came: {o.breakRoom.order.map((k) => P[k].name).join(' → ')}</div>}
+              <LinesEditor ov={ov} lines={local.breakRoom ?? []} sounds onChange={(breakRoom) => setLocal({ ...local, breakRoom })} />
+            </div>
+          )}
           <div>
             <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">Victory</div>
             <LinesEditor ov={ov} lines={local.victory} onChange={(victory) => setLocal({ ...local, victory })} />
@@ -490,6 +532,9 @@ function EndingStage({ ov, d, run }: { ov: SmartOverview; d: Draft; run: (p: Pro
         ))}
         <textarea className="input h-24 w-full" value={local.description} onChange={(ev) => setLocal({ ...local, description: ev.target.value })} />
         <input className="input w-full" value={local.hashtags.join(' ')} onChange={(ev) => setLocal({ ...local, hashtags: ev.target.value.split(/\s+/).filter(Boolean) })} />
+      </div>
+      <div className="mt-4">
+        <StoryFormat value={format} locked onChange={(patch) => run(smartApi.updateFormat(patch))} />
       </div>
       <MemoryReview key={JSON.stringify(d.proposals ?? null)} ov={ov} d={d} run={run} />
       {next && (

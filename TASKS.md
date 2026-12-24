@@ -389,6 +389,39 @@ this project; the user chose to build it to the revised spec.
 - The UI was type-checked and built but not clicked through in a browser.
 - Exchanges and victory lines come from a finite offline line library.
 
+# V3.3 — Break room, opening title, sound effects (2026-12-24)
+
+- [x] Story options: at the start (default off), in the middle (default on); per episode and as a default; frozen with the race
+- [x] Mid-race break: free fall, moving black hole, 10 s break room with countdown, release (`smart-power-grid/breakRoom.ts`, `Interlude` in `countdownIntro.ts`); the race is frozen, so the result is identical
+- [x] Break-room lines from the standings (`smart/engine/breakRoom.ts`), editable on the ending page
+- [x] Crowd laughs, dog and cat (`engine/audio/sfx.ts`), set automatically per line
+- [x] Opening title, 2 s, on / off, editable (`smart-power-grid/openingTitle.ts`)
+- [x] Tests: `tests/smart-break.test.ts`; published episodes untouched
+
+# V3.2 — Character voices (2026-12-23)
+
+- [x] About 320 original lines per character in `src/smart/voices/<character>.ts` (8 topics, roasts, surprises, race events)
+- [x] Topic arguments (say → reply → push → surprise / roast) that carry through the race and the ending; bets keep about a third
+- [x] Race exchanges and solo lines in the characters' own voices (Smart only)
+- [x] Tests in `tests/smart-v3.test.ts`
+
+# V3.1 — Clean hook, story thread, no dead air (2026-12-23)
+
+- [x] Hook clip: spotlit close-up of one character, no text except the dialogue, no power moments (`setHookShot`, `PresentationView.clean`)
+- [x] Leader ring follows the zoomed ball (`presentState` through the camera director); speech bubbles are laid out on the screen, never cut off by a close-up
+- [x] Story thread: one bet through the opening, the race and the ending (`smart/library/bets.ts`, `smart/engine/thread.ts`)
+- [x] Faster line timing for Smart scenes; ending scenes sized by their lines (9.6 s); reaction always has two voices when possible
+- [x] Tests in `tests/smart-v3.test.ts`; published episodes untouched
+
+# V3.0 — Hook director, camera director, moving board, music (2026-12-23)
+
+- [x] Hook director (`smart-power-grid/hookDirector.ts`): best race moment (comedy > calculation > achievement, no spoiler) → 3 s "COMING UP…" clip before the video (`plan.hook`, rendered by `FrameSource` from a second copy of the race, with its sounds)
+- [x] Camera director (`smart-power-grid/cameraDirector.ts`): close-up on the speaker, pan to the replier, tighter on far ahead / far behind, cut-ins for big moments, 1.2 s minimum hold; panels unzoomed (`drawScreenPanels`)
+- [x] Arena: cards in power order, sliding on ranking changes (▲ / ▼), full list of applied steps on every card
+- [x] Background music (procedural, original) in the opening and the ending, ducked under every other sound
+- [x] Hook memory: each episode stores `hookType`; the next 12 episodes avoid it (oldest-used fallback); list frozen in `draft.race.recentHooks`
+- [x] Tests: `tests/smart-v3.test.ts` (16) + hook-history workflow test; published episodes 1–2 untouched
+
 # V2.9 — End card, page layout, episode reset (2026-12-22)
 
 - [x] End card: "WHAT HAPPENS NEXT?" + pulsing FOLLOW button ("for the next race!"); no episode number

@@ -22,9 +22,10 @@ import {
   type StoryCategory,
 } from '../types';
 import { STORY_CATEGORY_LABEL } from '../types';
-import { pickLine, type PickContext } from './dialogue';
+import { pickAny, pickLine, type PickContext } from './dialogue';
 import { computeStats, h2hText, nextMilestone, rankIn, WIN_MILESTONES, type UniverseStats } from './stats';
 import { makeLine } from './story';
+import { activeTopic, threadEnding } from './thread';
 import { fulfilledBy, isOpen } from '../memory/promises';
 import { rel } from '../memory/relationships';
 import type { MemoryState } from '../memory/types';
@@ -87,15 +88,39 @@ export function generateEnding(inp: EndingInput): EpisodeEnding {
   const victory: ScriptLine[] = [];
   // a kept promise comes first ("Abuela! This trophy is finally coming home!")
   const kept = fulfilledBy(inp.memory, o, after).find((p) => p.character === w);
-  const v1 = kept ? (line(1, w, ['mem.win.promise'], { ...wv, recipient: kept.recipient, promise: kept.what }) ?? line(1, w, vslots, wv)) : line(1, w, vslots, wv);
+  // an episode that argued about a topic ends on it, in the winner's own voice
+  const topic = activeTopic(s);
+  /** on the topic if a line is fresh, else another fresh boast or excuse before anything repeats */
+  const onTopic = (seq: number, who: CharKey, beat: 'won' | 'lost'): ScriptLine | null => {
+    const p = topic
+      ? pickAny(
+          [...new Set([topic.topic, 'fame', 'excuses'])].map((t) => `v.${t}.${beat}`),
+          who,
+          {},
+          ctx,
+          rng,
+        )
+      : null;
+    if (!p) return null;
+    ctx.used.add(p.entry.id);
+    ctx.texts.push(p.text);
+    return makeLine(inp.episode, 100 + seq, who, p.text, p.entry.emotion, p.entry.id);
+  };
+  const v1 =
+    !kept && topic && o.winners.length === 1
+      ? (onTopic(1, w, 'won') ?? line(1, w, vslots, wv))
+      : kept
+        ? (line(1, w, ['mem.win.promise'], { ...wv, recipient: kept.recipient, promise: kept.what }) ?? line(1, w, vslots, wv))
+        : line(1, w, vslots, wv);
   if (v1) victory.push(v1);
   if (o.winners.length > 1) {
     const v2 = line(2, o.winners[1], ['win.tie', 'win.default'], wv);
     if (v2) victory.push(v2);
   }
   // ---- reaction: ties back to the opening story
-  const reaction: ScriptLine[] = [];
   const focusWon = o.winners.includes(s.focus);
+  // the episode's bet is paid: it closes the story the opening started
+  const reaction: ScriptLine[] = threadEnding(s, focusWon, P).map((l, i) => makeLine(inp.episode, 110 + i, l.speaker, l.text, l.emotion, l.id));
   const fvars: Vars = { focus: P[s.focus].name, stakes: s.stakes || null };
   const speaking = new Set<CharKey>(victory.map((l) => l.speaker));
   const add = (who: CharKey, slots: string[], vars: Vars) => {
@@ -103,6 +128,14 @@ export function generateEnding(inp: EndingInput): EpisodeEnding {
     const l = line(10 + reaction.length, who, slots, vars);
     if (l) reaction.push(l);
   };
+  if (topic) {
+    // the loser of the argument whines about it, the other one has the last word
+    const loser = focusWon ? topic.other : topic.focus;
+    const last = focusWon ? topic.focus : topic.other;
+    const l = o.winners.includes(loser) ? null : onTopic(10, loser, 'lost');
+    if (l) reaction.push(l);
+    if (reaction.length) add(last, [`v.roast.${loser}`], {});
+  }
   const mem = inp.memory;
   const pid = s.memory?.promiseId || s.memory?.supportPromiseId || '';
   const promise = mem && pid ? mem.promises.find((p) => p.id === pid && isOpen(p)) : undefined;
@@ -147,6 +180,12 @@ export function generateEnding(inp: EndingInput): EpisodeEnding {
     const loser = [...o.powerRanking].reverse().find((r) => !o.winners.includes(r.who));
     if (loser) add(loser.who, ['react.loser'], {});
   }
+  // never one character alone: somebody answers (the best placed one who has not spoken in this scene)
+  if (reaction.length === 1)
+    for (const x of o.powerRanking) {
+      if (reaction.length >= 2 || o.winners.includes(x.who)) continue;
+      add(x.who, x.rank === 2 ? [...runnerUp(before, x.who), 'react.loser'] : ['react.loser'], {});
+    }
   // ---- cliffhanger, titles, description
   const cliff = makeCliffhanger(inp, after, rng);
   const titles = makeTitles(inp, rng);

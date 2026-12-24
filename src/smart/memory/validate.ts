@@ -71,6 +71,7 @@ export function continuityProblems(inp: ContinuityInput): string[] {
     { where: 'Hook', speaker: null, text: script.hook, when: 'before' },
   ];
   if (ending) {
+    (ending.breakRoom ?? []).forEach((l, i) => said.push({ where: `Break room line ${i + 1}`, speaker: l.speaker, text: l.text, when: 'before' }));
     ending.victory.forEach((l, i) => said.push({ where: `Victory line ${i + 1}`, speaker: l.speaker, text: l.text, when: 'after' }));
     ending.reaction.forEach((l, i) => said.push({ where: `Reaction line ${i + 1}`, speaker: l.speaker, text: l.text, when: 'after' }));
     said.push({ where: 'Cliffhanger', speaker: ending.cliffhanger.speaker, text: ending.cliffhanger.text, when: 'after' });

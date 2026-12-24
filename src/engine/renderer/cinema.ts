@@ -18,6 +18,8 @@ export interface PresentationView {
   p: number;
   /** leader highlight ring */
   leaderHighlight: boolean;
+  /** only the world: no banners, rings, captions or other overlays (the opening hook clip) */
+  clean?: boolean;
 }
 
 /** Applies the director's camera (draw-space focus + zoom) on top of the template's own view. */

@@ -30,6 +30,9 @@ const OPENING = 1.0;
 const CLOSING = 0.45;
 /** extra pause when the speaker changes (one steps out, the next steps in) */
 const CUT = 0.25;
+/** fast scenes (Smart Power Grid): the reply comes at once, no dead air between lines */
+const FAST_CUT = 0.1;
+const FAST_CLOSING = 0.15;
 /** a character steps in / out of the shot over this long */
 const STEP = 0.28;
 
@@ -77,7 +80,7 @@ export function parseScene(script: string, cast: readonly Character[], maxSecond
 /** seconds a line takes on screen: typed at CPS characters / s, then held a moment to read */
 export function sceneLineSeconds(text: string, fast = false): { type: number; hold: number } {
   // fast (Smart Power Grid): readable almost at once (0.2–0.45 s), then held long enough to read comfortably
-  if (fast) return { type: Math.min(0.45, Math.max(0.2, text.length / 110)), hold: Math.min(2.8, 1.05 + text.length * 0.032) };
+  if (fast) return { type: Math.min(0.45, Math.max(0.2, text.length / 110)), hold: Math.min(2.4, 0.75 + text.length * 0.03) };
   return { type: Math.max(0.45, text.length / CPS), hold: Math.min(2.2, 0.85 + text.length * 0.022) };
 }
 
@@ -98,14 +101,14 @@ export function timeScene(
     const text = it.text.slice(0, LINE_MAX_CHARS);
     if (!text) continue;
     const prev = out[out.length - 1];
-    const start = prev && prev.speaker !== it.speaker ? t + CUT : t;
+    const start = prev && prev.speaker !== it.speaker ? t + (fast ? FAST_CUT : CUT) : t;
     const { type, hold } = sceneLineSeconds(text, fast);
     const next: SceneLine = { speaker: it.speaker, text, t0: start, typeEnd: start + type, t1: start + type + hold };
     if (it.mood) next.mood = it.mood;
     if (it.action && it.action !== 'none') next.action = it.action;
-    if (next.t1 + CLOSING > Math.min(maxSeconds, SCENE_MAX_SECONDS)) break;
+    if (next.t1 + (fast ? FAST_CLOSING : CLOSING) > Math.min(maxSeconds, SCENE_MAX_SECONDS)) break;
     out.push(next);
-    t = next.t1 + 0.12;
+    t = next.t1 + (fast ? 0.02 : 0.12);
   }
   return out;
 }
@@ -124,6 +127,8 @@ export interface SceneOptions {
   /** fade in from black, the first speaker steps in (default true); false: a character is on screen from frame one */
   fadeIn?: boolean;
   hook?: SceneHook | null;
+  /** the lines were timed with `fast` (see timeScene) */
+  fast?: boolean;
   /** character size factor (default 1) */
   scale?: number;
   /** the conversation partner stays in the shot, reacting silently (default false: the speaker alone) */
@@ -136,8 +141,8 @@ export interface SceneOptions {
 export const HOOK_SECONDS = 1.9;
 
 /** Length of the scene in seconds (0 = no scene). */
-export function sceneSeconds(lines: readonly SceneLine[]): number {
-  return lines.length ? lines[lines.length - 1].t1 + CLOSING : 0;
+export function sceneSeconds(lines: readonly SceneLine[], fast = false): number {
+  return lines.length ? lines[lines.length - 1].t1 + (fast ? FAST_CLOSING : CLOSING) : 0;
 }
 
 /**
@@ -158,12 +163,15 @@ export class PreRaceScene {
     private readonly H: number,
     private readonly opts: SceneOptions = {},
   ) {
-    this.linesEnd = sceneSeconds(lines);
+    this.cut = opts.fast ? FAST_CUT : CUT;
+    this.linesEnd = sceneSeconds(lines, opts.fast);
     this.seconds = this.linesEnd + (opts.hook?.text ? HOOK_SECONDS : 0);
   }
 
   /** when the last line is over (the hook card follows, if any) */
   readonly linesEnd: number;
+  /** pause when the speaker changes */
+  private readonly cut: number;
 
   sounds(): SoundEvent[] {
     const out: SoundEvent[] = [];
@@ -184,9 +192,9 @@ export class PreRaceScene {
     for (let k = 0; k < this.lines.length; k++) {
       const l = this.lines[k];
       const next = this.lines[k + 1];
-      const until = next ? next.t0 : l.t1 + CLOSING;
+      const until = next ? next.t0 : this.linesEnd;
       // with fadeIn off the first speaker is on screen from the very first frame
-      const from = k === 0 ? (this.opts.fadeIn === false ? -1 : l.t0) : l.t0 - CUT;
+      const from = k === 0 ? (this.opts.fadeIn === false ? -1 : l.t0) : l.t0 - this.cut;
       if (t >= from && t < until) return { l, k };
     }
     return { l: null, k: -1 };
@@ -199,7 +207,7 @@ export class PreRaceScene {
     ctx.save();
     // ---- the location: a blurred plate with a slow push-in; the framing shifts with the speaker (shot / reverse shot)
     const side = cur && cur.speaker >= 0 ? (cur.speaker % 2 ? 1 : -1) : 0;
-    const shotStart = cur ? cur.t0 - CUT : 0;
+    const shotStart = cur ? cur.t0 - this.cut : 0;
     const shotAge = Math.max(0, t - shotStart);
     const prevSide = k > 0 && this.lines[k - 1].speaker >= 0 ? (this.lines[k - 1].speaker % 2 ? 1 : -1) : 0;
     const blend = easeInOut(Math.min(1, shotAge / 0.45));
@@ -252,8 +260,8 @@ export class PreRaceScene {
       const enters = !prev || prev.speaker !== cur.speaker;
       const leaves = !next || next.speaker !== cur.speaker;
       const instant = k === 0 && this.opts.fadeIn === false;
-      const inU = enters && !instant ? Math.min(1, (t - (cur.t0 - CUT)) / STEP) : 1;
-      const outStart = next ? next.t0 - CUT : this.linesEnd - 0.2;
+      const inU = enters && !instant ? Math.min(1, (t - (cur.t0 - this.cut)) / STEP) : 1;
+      const outStart = next ? next.t0 - this.cut : this.linesEnd - 0.2;
       const outU = leaves ? Math.max(0, Math.min(1, (t - outStart) / STEP)) : 0;
       const vis = easeOut(Math.max(0, inU)) * (1 - easeIn(outU));
       const r = (land ? H * 0.2 : W * 0.23) * (this.opts.scale ?? 1);
@@ -314,7 +322,7 @@ export class PreRaceScene {
       const shown = typed(cur, t);
       const caret = t < cur.typeEnd || Math.floor(t * 2.5) % 2 === 0;
       const next = this.lines[k + 1];
-      const end = next ? next.t0 - CUT : this.linesEnd - 0.2;
+      const end = next ? next.t0 - this.cut : this.linesEnd - 0.2;
       const fade = Math.max(0, Math.min(1, (end - t) / 0.18)) * Math.min(1, Math.max(0, (t - cur.t0 + 0.2) / 0.2));
       this.drawNote(ctx, cur.text, shown, caret, t - cur.t0, fade);
     }

@@ -145,6 +145,35 @@ export interface PresentationStats {
 }
 
 /** Everything needed to present a video; deterministic, serialisable and shared with render workers. */
+/** a moment a simulation offers as the video's opening hook (times in simulation seconds of the timeline) */
+export interface HookCandidate {
+  t: number;
+  /** the clip starts this long before the moment and lasts `seconds` */
+  lead: number;
+  seconds: number;
+  kind: string;
+  type: string;
+  /** the character the clip follows */
+  hero: number;
+  caption: string;
+  sub: string;
+  color: string;
+}
+
+/** the opening hook: a clip of video time [from, from + seconds) of the main video, played before it */
+export interface HookPlan {
+  from: number;
+  seconds: number;
+  kind: string;
+  /** the kind of moment (free-fall, book-theft, …), remembered per episode so hooks don't repeat */
+  type: string;
+  /** the character the clip follows */
+  hero: number;
+  caption: string;
+  sub: string;
+  color: string;
+}
+
 export interface PresentationPlan {
   version: number;
   profile: string;
@@ -170,4 +199,6 @@ export interface PresentationPlan {
   /** a good thumbnail moment (video seconds) that does not reveal the winner */
   thumbnailTime: number;
   stats: PresentationStats;
+  /** an opening hook clip played before the video (only templates that offer one; the video gets longer by its seconds) */
+  hook?: HookPlan;
 }

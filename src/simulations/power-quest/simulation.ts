@@ -51,7 +51,7 @@ const ZONE_TINT: Record<Zone, string> = { beginner: '#3ddc84', advanced: '#4fa8f
 const ZONE_AT: [number, number] = [0.27, 0.61];
 
 const RACER_CAT = 2;
-const GO_TIME = 0.4;
+export const GO_TIME = 0.4;
 /** estimated seconds per course piece (the pacing assist corrects the rest) */
 const EST = { ramp: 3.3, fork: 2.8, pegs: 1.6, bumpers: 2.0, zigzag: 0.9, windmill: 2.2, funnel: 2.0 } as const;
 
@@ -281,10 +281,10 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   private spinHit = new Map<number, number>();
   private zoneSeen = 0;
   private startGate: Body | null = null;
-  private started = false;
+  protected started = false;
   private bumpers: Body[] = [];
   private boosts: Body[] = [];
-  private popups: Popup[] = [];
+  protected popups: Popup[] = [];
   private previews: Preview[] = [];
   private previewShown = new Set<string>();
   private lastPreviewEnd = -10;
@@ -312,7 +312,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   /** Free Fall: end time (−1 when none happened); bodies currently passing through the track */
   freeFallAt = -1;
   freeFallUntil = -1;
-  private ghosts = new Set<Body>();
+  protected ghosts = new Set<Body>();
   private scratchM = newManifold();
   /** theme: −1 = the settings' look; history for the cross-fade */
   themeIdx = -1;
@@ -328,7 +328,7 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
   /** fork index → book placed at it (planned before the forks are built) */
   private bookPlan = new Map<number, { book: Book; lane: number }>();
   clones: Clone[] = [];
-  private flights = new Map<Body, Flight>();
+  protected flights = new Map<Body, Flight>();
   /** guided lane entry: body → fork and lane it is steered into */
   private guides = new Map<Body, { fork: number; lane: number }>();
   private bookFx: BookFx[] = [];
@@ -2370,26 +2370,37 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
    * The speech bubble of the line being said (one at a time): above the speaker (below it when that would hide
    * under the top panel). A speaker off screen gets the bubble pinned to the screen edge with a small portrait.
    */
-  private drawDialogs(ctx: CanvasRenderingContext2D, t: number): void {
+  protected drawDialogs(ctx: CanvasRenderingContext2D, t: number, view?: { z: number; left: number; top: number; font: number }): void {
     const d = this.talk.current(t);
     if (!d) return;
     const hi = this.cast.findIndex((c) => c.key === d.who);
     const h = this.heroes[hi];
     if (!h || !h.body.alive) return;
-    const b = h.body;
-    const R = this.r;
+    // with a zoomed view the bubble is laid out in screen pixels around the ball's zoomed position: it keeps its
+    // size and is never cut off by the edge of a close-up
+    const b = view
+      ? { x: (h.body.x + this.width / 2 - this.camX - view.left) * view.z, y: (h.body.y + this.height / 2 - this.camY - view.top) * view.z }
+      : { x: h.body.x, y: h.body.y };
+    const R = this.r * (view?.z ?? 1);
+    const x0 = view ? 16 : this.x0;
+    const x1 = view ? this.width - 16 : this.x1;
     const age = t - d.start;
     const left = d.end - t;
     ctx.save();
-    const top = this.camY - this.height / 2;
-    const panel = this.landscape ? 110 : 140 + this.heroes.length * 70 + 40;
+    const top = view ? 0 : this.camY - this.height / 2;
+    const panel = this.cleanView ? 60 : this.landscape ? 110 : 140 + this.heroes.length * 70 + 40;
     const screenY = b.y - top;
-    const off = screenY < panel - R || screenY > this.height - 40;
+    const off = screenY < panel - R || screenY > this.height - 40 || (!!view && (b.x < -R || b.x > this.width + R));
+    // the hook's clean shot shows only who is in the picture
+    if (off && this.cleanView) {
+      ctx.restore();
+      return;
+    }
     const face = off ? 30 : 0;
-    let fs = 30;
+    let fs = view?.font ?? 30;
     ctx.font = `bold ${fs}px Arial, sans-serif`;
     let tw = ctx.measureText(d.text).width;
-    const maxW = this.trackW - 24 - face * 2;
+    const maxW = x1 - x0 - 24 - face * 2;
     if (tw + 40 > maxW) {
       fs = Math.max(16, Math.floor((fs * (maxW - 40)) / tw));
       ctx.font = `bold ${fs}px Arial, sans-serif`;
@@ -2403,11 +2414,11 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     if (off) {
       // pinned: under the top panel when the speaker is above the view, near the bottom when below it
       cy = screenY < panel ? top + panel + bh / 2 + 12 : top + this.height - bh / 2 - 60;
-      cx = (this.x0 + this.x1) / 2;
+      cx = (x0 + x1) / 2;
     } else {
       above = screenY - (R * 1.8 + 44 + bh) > panel;
       cy = above ? b.y - R * 1.8 - 44 - bh / 2 : b.y + R + 30 + bh / 2;
-      cx = Math.max(this.x0 + bw / 2 + 4, Math.min(this.x1 - bw / 2 - 4, b.x));
+      cx = Math.max(x0 + bw / 2 + 4, Math.min(x1 - bw / 2 - 4, b.x));
     }
     const k = easeOutBack(Math.min(1, age / 0.22));
     ctx.globalAlpha = Math.max(0, Math.min(1, left / 0.25));
@@ -2472,34 +2483,48 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
     // name tags (with the country flag) on the balls during the course
     if (this.ceremonyStart < 0 || t < this.ceremonyStart) {
       this.drawBookStatus(ctx, t);
-      for (const [i, h] of this.heroes.entries()) {
-        const b = h.body;
-        ctx.font = 'bold 24px Arial, sans-serif';
-        const tw = ctx.measureText(h.comp.name).width;
-        const ty = b.y - this.r * 1.8 - 8;
-        const fx = b.x - tw / 2 - 4 - 13;
-        drawFlag(ctx, this.cast[i].country, fx, ty - 11, 24);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'bottom';
-        ctx.lineWidth = 5;
-        ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-        ctx.strokeText(h.comp.name, b.x - tw / 2 + 4, ty);
-        ctx.fillStyle = h.comp.color;
-        ctx.fillText(h.comp.name, b.x - tw / 2 + 4, ty);
-      }
+      if (!this.cleanView)
+        for (const [i, h] of this.heroes.entries()) {
+          const b = h.body;
+          ctx.font = 'bold 24px Arial, sans-serif';
+          const tw = ctx.measureText(h.comp.name).width;
+          const ty = b.y - this.r * 1.8 - 8;
+          const fx = b.x - tw / 2 - 4 - 13;
+          drawFlag(ctx, this.cast[i].country, fx, ty - 11, 24);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'bottom';
+          ctx.lineWidth = 5;
+          ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+          ctx.strokeText(h.comp.name, b.x - tw / 2 + 4, ty);
+          ctx.fillStyle = h.comp.color;
+          ctx.fillText(h.comp.name, b.x - tw / 2 + 4, ty);
+        }
       // collection pop-ups next to the ball
-      for (const pu of this.popups) {
-        const age = t - pu.t;
-        const dur = pu.big ? 2.2 : 1.4;
-        if (age < 0 || age > dur) continue;
-        this.drawPopup(ctx, pu, age, dur);
-      }
-      this.drawDialogs(ctx, t);
+      if (!this.cleanView)
+        for (const pu of this.popups) {
+          const age = t - pu.t;
+          const dur = pu.big ? 2.2 : 1.4;
+          if (age < 0 || age > dur) continue;
+          this.drawPopup(ctx, pu, age, dur);
+        }
+      if (!this.deferPanels) this.drawDialogs(ctx, t);
     }
     if (this.debugPhysics) this.drawPhysicsDebug(ctx);
+    if (this.deferPanels) return;
     // screen-space panels (the template camera has no zoom: one world unit = one design pixel)
     ctx.save();
     ctx.translate(this.camX - this.width / 2, this.camY - this.height / 2);
+    this.drawScreenPanels(ctx, t);
+    ctx.restore();
+  }
+
+  /** a subclass that zooms the world draws the screen panels itself, after the zoom (see drawScreenPanels) */
+  protected deferPanels = false;
+  /** a clean shot: no name tags, skill cards or panels (only the characters, the track and what they say) */
+  protected cleanView = false;
+
+  /** the screen-space panels in design pixels: race board and preview, the arena, the ending */
+  protected drawScreenPanels(ctx: CanvasRenderingContext2D, t: number): void {
     if (this.ceremonyStart < 0 || t < this.ceremonyStart) {
       if (t > 0.05) {
         this.drawInventory(ctx, t);
@@ -2507,7 +2532,6 @@ export class PowerQuestSimulation extends RigidSimulation<'power-quest'> {
       }
     } else if (this.ceremonyEnd < 0 || t < this.ceremonyEnd) this.drawCeremony(ctx, t);
     else this.drawCelebration(ctx, t);
-    ctx.restore();
   }
 
   /** book effects on the course: status rings, Twins copies, book reads, steals and Valhalla blocks */

@@ -39,6 +39,8 @@ export function extractOutcome(sim: PowerQuestSimulation, seed: number, videoSec
     events.push({ t: Math.round(b.t * 10) / 10, text: `${sim.cast[b.hero].name} read ${b.book}${b.target !== undefined ? ` on ${sim.cast[b.target].name}` : ''}` });
   if (sim.firstFinish >= 0) events.push({ t: Math.round(sim.heroes[sim.firstFinish].arrived * 10) / 10, text: `${sim.cast[sim.firstFinish].name} reached the arena first` });
   const winners = sim.champion.map(key);
+  // the standings when the black hole came (Smart Power Grid): what the break room talks about
+  const br = (sim as { breakState?: { t: number; order: number[]; power: number[] } | null }).breakState;
   const out: RaceOutcome = {
     seed,
     participants: sim.cast.map((c) => c.key as CharKey),
@@ -54,6 +56,7 @@ export function extractOutcome(sim: PowerQuestSimulation, seed: number, videoSec
     mvp: sim.mvp && winners.length ? { who: winners[0], skill: sim.mvp.skill.name, rarity: sim.mvp.skill.rarity } : null,
     legendary,
     events,
+    ...(br ? { breakRoom: { t: Math.round(br.t * 100) / 100, order: br.order.map(key), power: Object.fromEntries(br.power.map((p, i) => [key(i), p])) } } : {}),
     videoSeconds: Math.round(videoSeconds * 100) / 100,
     fingerprint: '',
   };

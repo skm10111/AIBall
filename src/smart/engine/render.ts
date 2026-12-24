@@ -2,12 +2,13 @@
 import { cinemaPreset } from '../../engine/presentation/profiles';
 import { defaultTemplateSettings, DEFAULT_EXPORT } from '../../settings/defaults';
 import type { AspectRatio, ExportSettings, TemplateSettings } from '../../types/settings';
-import type { SmartEpisodeSpec } from '../types';
+import { CLASSIC_FORMAT, type EpisodeFormat, type SmartEpisodeSpec } from '../types';
+import { BREAK_SECONDS } from './breakTiming';
 
-/** the ending: victory 2.6 s, reaction 2.8 s, cliffhanger 3 s */
-export const SMART_ENDING_SECONDS = 8.4;
+/** the ending: victory, reaction (two lines), cliffhanger; the scenes share it by the length of their lines */
+export const SMART_ENDING_SECONDS = 9.6;
 /** course + countdown + calculation + ending, without the opening (the race lands at 45–60 s) */
-export const SMART_RACE_SECONDS = 73;
+export const SMART_RACE_SECONDS = 74;
 export const SMART_SKILL_TARGET = 5;
 
 export function episodeSettings(spec: SmartEpisodeSpec, seed: number): TemplateSettings<'power-quest'> {
@@ -27,9 +28,9 @@ export function episodeSettings(spec: SmartEpisodeSpec, seed: number): TemplateS
   return st;
 }
 
-/** export duration: the opening plus the race (the video ends one ending after the result) */
-export function episodeDuration(openingSeconds: number): number {
-  return Math.ceil(openingSeconds + SMART_RACE_SECONDS);
+/** export duration: the opening (if told), the race and its break (the video ends one ending after the result) */
+export function episodeDuration(openingSeconds: number, format: EpisodeFormat = CLASSIC_FORMAT): number {
+  return Math.ceil((format.startStory ? openingSeconds : 0) + SMART_RACE_SECONDS + (format.midStory ? BREAK_SECONDS : 0));
 }
 
 export function episodeExport(aspect: AspectRatio, duration: number): ExportSettings {

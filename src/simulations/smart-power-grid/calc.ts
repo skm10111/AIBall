@@ -172,3 +172,45 @@ export function gapLine(gap: number, leaderPower: number, decided: boolean): { t
   if (close) return { text: `${gap.toLocaleString('en-US')} POWER APART!`, close: true };
   return { text: `LEADS BY ${gap.toLocaleString('en-US')}`, close: false };
 }
+
+// ---- the moving board: cards take their place by the running power ------------------------------------------------
+
+/** seconds a card takes to slide to its new place */
+export const REORDER_ANIM = 0.6;
+
+/** calc indexes ordered by settled power at time t, highest first (ties keep the calc order) */
+export function powerOrder(plan: SimultaneousPlan, t: number, startPower: number): number[] {
+  const st = arenaState(plan, t, startPower);
+  return [...st.fighters].sort((a, b) => b.settled - a.settled || a.ci - b.ci).map((f) => f.ci);
+}
+
+const ease = (u: number) => (u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2);
+
+/**
+ * Where each card stands at time t (calc index → place 0 = top, fractional while sliding). The order changes only
+ * when a step's value lands, so a card slides from its old place to its new one over REORDER_ANIM seconds.
+ * `moving`: +1 climbing, −1 dropping, 0 still (for a moment after the slide).
+ */
+export function boardPlaces(plan: SimultaneousPlan, t: number, startPower: number): Map<number, { place: number; moving: number }> {
+  const moments = [...new Set(plan.plans.flatMap((c) => c.steps.map((_, k) => stepApplyAt(c, k))))].filter((s) => s <= t).sort((a, b) => a - b);
+  let order = powerOrder(plan, (plan.slotAt[0] ?? plan.revealAt) - 1e-6, startPower);
+  let prev = order;
+  let changedAt = -Infinity;
+  for (const s of moments) {
+    const next = powerOrder(plan, s, startPower);
+    if (next.join() !== order.join()) {
+      prev = order;
+      order = next;
+      changedAt = s;
+    }
+  }
+  const u = ease(Math.min(1, Math.max(0, (t - changedAt) / REORDER_ANIM)));
+  const out = new Map<number, { place: number; moving: number }>();
+  for (const ci of order) {
+    const a = prev.indexOf(ci);
+    const b = order.indexOf(ci);
+    // the climb / drop arrow stays a little longer than the slide itself
+    out.set(ci, { place: a + (b - a) * u, moving: t - changedAt < REORDER_ANIM + 0.9 ? Math.sign(a - b) : 0 });
+  }
+  return out;
+}

@@ -42,6 +42,10 @@ export function smartRouter(svc: SmartService, mem: CharacterUniverseService): R
     '/script',
     wrap((q, res) => res.json(svc.updateScript(body(q) as never))),
   );
+  r.put(
+    '/draft/format',
+    wrap((q, res) => res.json(svc.updateFormat(body(q) as never))),
+  );
   r.post(
     '/script/lines/:i/regenerate',
     wrap((q, res) => res.json(svc.regenerateLine(Number(String(q.params.i))))),
