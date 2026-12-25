@@ -1,0 +1,302 @@
+// Puts the ride together. window.draw(t) shows the picture for second t.
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { buildBike } from './bike.js';
+import { NOISE, V, reseed, smooth } from './kit.js';
+import { makeLook } from './look.js';
+import { FPS, LENGTH, makeRide, turnOf } from './story.js';
+import { buildVehicle } from './traffic.js';
+import { buildWeather } from './weather.js';
+import { LAMP_STEP, buildWorld } from './world.js';
+
+const plan = await fetch('/plan.json').then((r) => r.json());
+const ride = makeRide(plan);
+const T = { ...ride, FPS, LENGTH, TUNNEL: ride.tunnel ?? { from: 1e7, to: 1e7 + 1 }, HIT: ride.hit };
+const look = makeLook(ride);
+reseed(plan.seed);
+const SUN = look.sun;
+
+const [W, H] = [1080, 1920];
+const SS = 1.5;
+const EYE = 1.5;
+const SHUTTER = 0.55 / T.FPS;
+const FLIP = `varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}`;
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.append(renderer.domElement);
+
+const world = buildWorld(renderer, ride, look);
+const { scene, env, sun, backdrop, grass, cave, sky, water } = world;
+if (world.skyline) backdrop.add(world.skyline);
+const weather = buildWeather(scene, ride, look);
+const bike = buildBike(env);
+bike.sun.color.set(look.light);
+const vehicles = ride.actors.map((spec) => {
+  const group = buildVehicle(spec);
+  group.rotation.order = 'YXZ';
+  const lit = new Set();
+  group.traverse((o) => [o.material].flat().forEach((m) => m?.isMeshStandardMaterial && lit.add(m)));
+  for (const m of lit) m.envMap = env;
+  const brakes = [];
+  group.traverse((o) => o.name === 'brake' && brakes.push(o.material));
+  scene.add(group);
+  const isSide = !!spec.side;
+  return { spec, group, lit: [...lit], brakes, isSide };
+});
+
+// our own headlight, and the flash of lightning
+const beam = new THREE.SpotLight(0xffe9c8, 0, 190, 0.55, 1, 0.9);
+beam.map = null;
+scene.add(beam, beam.target);
+const bolt = new THREE.HemisphereLight(0xc8dcff, 0x39425a, 0);
+scene.add(bolt);
+/** How much daylight is missing: 1 at night and deep in a tunnel. */
+const headlight = look.night ? 1 : look.grey ? 0.25 : 0;
+
+const cam = new THREE.PerspectiveCamera(88, W / H, 0.12, 4000);
+const rider = new THREE.PerspectiveCamera(103, W / H, 0.02, 30);
+const rear = new THREE.PerspectiveCamera(34, 2, 0.5, 4000);
+for (const c of [cam, rider, rear]) c.rotation.order = 'YXZ';
+
+const slope = (f, s, h = 1) => (f(s + h) - f(s - h)) / (2 * h);
+const wobble = (t, k) => Math.sin(t * 7.3 + k) * 0.5 + Math.sin(t * 12.1 + k * 2.3) * 0.3 + Math.sin(t * 19.7 + k * 4.1) * 0.2;
+
+/** Where the bike and the head are at second t. */
+function pose(t) {
+  const s = T.bikeS(t);
+  const v = T.speedKmh(t) / 3.6;
+  const x = T.bikeX(t);
+  const side = (q) => T.roadX(T.bikeS(q)) + T.bikeX(q);
+  const h = 0.3;
+  const push = (side(t + h) - 2 * side(t) + side(t - h)) / (h * h);
+  const lean = Math.max(-0.4, Math.min(0.4, -push / 9.8)) * smooth(4, 12, v);
+  const drift = (T.bikeX(t + 0.05) - T.bikeX(t - 0.05)) / 0.1;
+  const heading = -Math.atan(slope(T.roadX, s)) - Math.atan(drift / Math.max(6, v)) * 0.8;
+  const pathHeading = -Math.atan((side(t + 0.05) - side(t - 0.05)) / Math.max(0.01, T.bikeS(t + 0.05) - T.bikeS(t - 0.05)));
+  const climb = Math.atan(slope(T.roadY, s, 2));
+  const brake = (T.speedKmh(t + 0.1) - T.speedKmh(t - 0.1)) / 3.6 / 0.2; // m/s²
+  const running = smooth(0.35, 0.7, t);
+  const buzz = running * (0.35 + v / 40) * (T.fade && t > T.fade[0] ? 0.8 : 1);
+  const fall = T.fall(t);
+  const air = T.drop ? smooth(T.drop.from, T.drop.from + 0.25, t) : 0;
+  return { s, v, x, lean: lean * (1 - air) + air * 0.32 * smooth(T.drop?.from ?? 0, T.hit, t), heading: air ? pathHeading : heading, climb: climb * (1 - air), fall, dive: Math.max(-0.05, Math.min(0.02, brake * 0.0045)), buzz, y: EYE + T.bump(t) * (1 - air) - fall + buzz * 0.007 * wobble(t, 1) - Math.abs(lean) * 0.12 };
+}
+function aim(camera, t) {
+  const p = pose(t);
+  camera.zoom = T.zoom(t);
+  camera.updateProjectionMatrix();
+  camera.position.set(T.roadX(p.s) + p.x, T.roadY(p.s) + p.y, -p.s);
+  const gust = T.gust(t) + (plan.weather === 'wind' || plan.weather === 'storm' ? 0.22 * Math.sin(t * 0.9) * Math.sin(t * 2.3 + 1) : 0);
+  const jolt = (T.bump(t + 0.03) - T.bump(t - 0.03)) * 0.7;
+  camera.rotation.set(T.headPitch(t) + p.climb + p.dive + jolt + p.buzz * 0.0022 * wobble(t, 5), p.heading + T.headYaw(t) + p.buzz * 0.0022 * wobble(t, 9), p.lean * 0.55 + gust * 0.05 + p.buzz * 0.0015 * wobble(t, 3));
+  camera.updateMatrixWorld();
+  return p;
+}
+function place(group, spec, t) {
+  const s = spec.s(t);
+  const x = spec.x(t);
+  const turn = turnOf(spec, t);
+  const hop = spec.hop ? Math.abs(Math.sin((spec.hop - t) * 4.2 + 0.7)) * 0.75 : 0;
+  group.position.set(T.roadX(s) + x, T.roadY(s) + (spec.y ? spec.y(t) : hop), -s);
+  if (spec.spin) {
+    group.rotation.set(-t * spec.spin, t * spec.spin * 0.6, 0);
+    return;
+  }
+  if (spec.side) {
+    group.rotation.set(spec.hop ? Math.cos((spec.hop - t) * 4.2 + 0.7) * 0.18 : 0, -Math.atan(slope(T.roadX, s)) + spec.turn, 0);
+    return;
+  }
+  // the body leans out a little when it changes direction quickly
+  const sway = spec.kind === 'truck' ? 0 : Math.max(-0.05, Math.min(0.05, ((turnOf(spec, t + 0.08) - turnOf(spec, t - 0.08)) / 0.16) * 0.06)) * spec.dir;
+  const climb = Math.atan(slope(T.roadY, s, 2));
+  group.rotation.set(spec.dir * climb, -Math.atan(slope(T.roadX, s)) - (spec.crossing ? 0 : turn * spec.dir) + (spec.dir < 0 ? Math.PI : 0) + (spec.swing ? spec.swing(t) : 0), spec.crossing ? -0.1 * smooth(T.hit - 1.2, T.hit, t) : sway);
+}
+
+// --- pictures: world, then the bike on top, then blur, glow and colour ---
+const size = [W * SS, H * SS];
+const worldTarget = new THREE.WebGLRenderTarget(...size, { type: THREE.HalfFloatType, samples: 2, depthTexture: new THREE.DepthTexture(...size, THREE.UnsignedIntType) });
+const bikeTarget = new THREE.WebGLRenderTarget(...size, { type: THREE.HalfFloatType, samples: 4 });
+const N = 12; // moving things that get their own blur at one time
+const blur = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null }, world: { value: null }, depth: { value: null }, bike: { value: null },
+    inv: { value: new THREE.Matrix4() }, prev: { value: new THREE.Matrix4() }, frame: { value: 0 },
+    toBody: { value: Array.from({ length: N }, () => new THREE.Matrix4()) }, move: { value: Array.from({ length: N }, () => V(0, 0, 0)) }, reach: { value: Array.from({ length: N }, () => new THREE.Vector3()) },
+  },
+  vertexShader: FLIP,
+  fragmentShader: `varying vec2 u;uniform sampler2D world,bike;uniform highp sampler2D depth;uniform mat4 inv,prev,toBody[${N}];uniform vec3 move[${N}],reach[${N}];uniform float frame;${NOISE}
+void main(){float z=texture2D(depth,u).r;vec4 p=inv*vec4(vec3(u,z)*2.-1.,1.);p/=p.w;
+  for(int i=0;i<${N};i++){vec3 b=(toBody[i]*p).xyz;if(reach[i].x>0.&&abs(b.x)<reach[i].x&&b.y>(reach[i].x>2.?-3.:.06)&&b.y<4.2&&b.z>reach[i].y&&b.z<reach[i].z){p.xyz+=move[i];break;}}
+  vec4 q=prev*vec4(p.xyz,1.);vec2 d=q.w>.01?(u-(q.xy/q.w*.5+.5)):vec2(0.);float l=length(d);if(l>.07)d*=.07/l;
+  float j=h(floor(gl_FragCoord.xy)+frame*17.)-.5;vec3 s=vec3(0.);for(int i=0;i<18;i++)s+=min(texture2D(world,u-d*((float(i)+.5+j)/18.-.5)).rgb,vec3(24.));
+  vec4 c=texture2D(bike,u);gl_FragColor=vec4(s/18.*(1.-c.a)+c.rgb,1.);}`,
+});
+// ShaderPass copies its uniforms and drops live textures, so they are linked here
+blur.uniforms.world.value = worldTarget.texture;
+blur.uniforms.depth.value = worldTarget.depthTexture;
+blur.uniforms.bike.value = bikeTarget.texture;
+const grade = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, frame: { value: 0 }, fade: { value: 1 } },
+  vertexShader: FLIP,
+  fragmentShader: `varying vec2 u;uniform sampler2D tDiffuse;uniform float frame,fade;${NOISE}void main(){vec3 c=texture2D(tDiffuse,u).rgb;vec2 q=u-.5;c*=1.-dot(q,q)*.55;c+=(h(floor(u*vec2(1080.,1920.))+frame*31.)-.5)*.026;gl_FragColor=vec4(c*fade,1.);}`,
+});
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(1);
+composer.setSize(W, H);
+composer.addPass(blur);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.32, 0.65, 1.15));
+composer.addPass(new OutputPass());
+composer.addPass(grade);
+
+const texel = 116 / 4096;
+const right = V(0, 1, 0).cross(SUN).normalize();
+const up = SUN.clone().cross(right).normalize();
+const before = new THREE.PerspectiveCamera(88, W / H, 0.12, 4000);
+before.rotation.order = 'YXZ';
+const ghost = new THREE.Group();
+
+function draw(t) {
+  const frame = Math.round(t * T.FPS);
+  aim(before, t - SHUTTER);
+  const p = aim(cam, t);
+  blur.uniforms.prev.value.multiplyMatrices(before.projectionMatrix, before.matrixWorldInverse);
+  blur.uniforms.inv.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).invert();
+  const deep = Math.min(smooth(T.TUNNEL.from - 1, T.TUNNEL.from + 14, p.s), 1 - smooth(T.TUNNEL.to - 14, T.TUNNEL.to + 1, p.s));
+
+  backdrop.position.set(cam.position.x, cam.position.y - 1.5, cam.position.z);
+  // the shadow area moves in whole shadow pixels, so shadows do not shimmer
+  const focus = cam.position.clone().add(V(0, 0, -34));
+  const a = Math.round(focus.dot(right) / texel) * texel - focus.dot(right);
+  const b = Math.round(focus.dot(up) / texel) * texel - focus.dot(up);
+  focus.addScaledVector(right, a).addScaledVector(up, b);
+  sun.target.position.copy(focus);
+  sun.position.copy(focus).addScaledVector(SUN, 120);
+  for (const g of grass) g.visible = Math.abs(g.userData.s - p.s - 60) < 150;
+  const flash = T.flash(t);
+  sky.uniforms.flash.value = flash;
+  sky.uniforms.time.value = t;
+  bolt.intensity = flash * 2.2 * (1 - deep);
+  const dark = T.lightsOff ? T.TUNNEL.from + Math.floor((p.s + 130 - 170 * smooth(T.lightsOff.from, T.lightsOff.to, t) - T.TUNNEL.from) / LAMP_STEP) * LAMP_STEP + 1.5 : 1e7;
+  const dead = T.lightsOff && t > T.lightsOff.from ? smooth(T.lightsOff.from + 0.6, T.lightsOff.to, t) : 0;
+  cave.dark.value = T.lightsOff && t >= T.lightsOff.from ? dark : 1e7;
+  const ahead = V(0, 0, -1).applyEuler(new THREE.Euler(p.climb - 0.055 + p.dive, p.heading, 0, 'YXZ'));
+  beam.position.copy(cam.position).add(V(0, -0.45, 0)).addScaledVector(ahead, 0.6);
+  beam.target.position.copy(beam.position).addScaledVector(ahead, 20);
+  beam.decay = dead > 0.5 ? 1.9 : 0.9;
+  beam.intensity = dead > 0.5 ? 44 : 78 * Math.max(headlight, deep * 0.25);
+  cave.eye.value.copy(beam.position);
+  cave.aim.value.copy(ahead);
+  if (water) water.time.value = t;
+  weather.update(t, cam.position, V(0, 0, -1).applyEuler(cam.rotation), cam.position.clone().sub(before.position).divideScalar(SHUTTER), flash);
+
+  let slot = 0;
+  const near = [...vehicles].sort((a, b) => Math.abs(a.spec.s(t) - p.s) - Math.abs(b.spec.s(t) - p.s));
+  for (const reach of blur.uniforms.reach.value) reach.set(0, 0, 0);
+  near.forEach(({ spec, group, lit, brakes, isSide }) => {
+    group.visible = t >= spec.on[0] && t <= spec.on[1];
+    if (!group.visible) return;
+    place(ghost, spec, t - SHUTTER);
+    place(group, spec, t);
+    group.updateMatrixWorld();
+    if (slot < N) {
+      blur.uniforms.toBody.value[slot].copy(group.matrixWorld).invert();
+      blur.uniforms.move.value[slot].copy(ghost.position).sub(group.position);
+      const [back, front] = T.LENGTH[spec.kind];
+      if (spec.kind === 'rock') blur.uniforms.reach.value[slot++].set(2.01, -2, 2);
+      else blur.uniforms.reach.value[slot++].set(spec.kind === 'truck' ? 1.55 : isSide && spec.kind === 'deer' ? 0.5 : 1.2, -front - 0.4, -back + 0.4);
+    }
+    const s = spec.s(t);
+    const shade = smooth(T.TUNNEL.from - 2, T.TUNNEL.from + 8, s) * (1 - smooth(T.TUNNEL.to - 8, T.TUNNEL.to + 2, s));
+    for (const m of lit) m.envMapIntensity = look.ambient * (1 - 0.85 * shade) * (1 - 0.93 * dead * shade);
+    const on = spec.brake && t > spec.brake[0] && t < spec.brake[1];
+    for (const m of brakes) m.emissiveIntensity = on ? 7 : 1.2;
+  });
+
+  // the bike
+  const { group, needle, lights, lamp } = bike;
+  rider.zoom = T.zoom(t);
+  rider.updateProjectionMatrix();
+  rider.rotation.set(T.headPitch(t) - p.dive * 0.4, T.headYaw(t), 0);
+  group.rotation.z = -0.012 + p.lean * 0.45;
+  group.rotation.x = p.dive * 0.8;
+  const shake = p.buzz * 0.0012;
+  group.position.set(shake * wobble(t * 2.1, 2), shake * wobble(t * 2.7, 7), -0.1);
+  const kick = Math.exp(-Math.max(0, t - 0.4) * 6) * (t > 0.4 ? 1 : 0);
+  group.position.y += kick * 0.006 * Math.sin(t * 60);
+  // the hands: brakes when the bike slows down hard, bars with every move to the side
+  const slowing = -(T.speedKmh(t + 0.12) - T.speedKmh(t - 0.04)) / 3.6 / 0.16;
+  const panic = T.panic(t);
+  const drift = (T.bikeX(t + 0.12) - T.bikeX(t - 0.04)) / 0.16;
+  const swerve = p.v > 3 && !(T.drop && t > T.drop.from - 0.4) ? Math.max(-0.2, Math.min(0.2, -drift * 0.026)) : 0;
+  bike.handle(swerve + panic * (0.2 + 0.035 * wobble(t * 1.7, 4)), Math.max(panic, smooth(3, 7.5, slowing)), panic * wobble(t * 2.4, 6));
+  needle.rotation.y = -bike.angleOf(T.speedKmh(t) + p.buzz * 0.5 * wobble(t, 11));
+  const blink = T.blinks.some(([a, b]) => t > a && t < b) && t % 0.7 < 0.38;
+  lights[0].emissiveIntensity = blink ? 3.2 : 0.05;
+  const low = t > T.lowFuel;
+  const signOn = low && (t - T.lowFuel) % 0.7 < 0.42;
+  lights[1].emissiveIntensity = signOn ? 3.4 : 0.05;
+  bike.petrol.visible = low;
+  bike.petrol.material.color.setScalar(signOn ? 1.7 : 0.16);
+  bike.scene.environmentIntensity = look.ambient * 1.25 * (1 - 0.86 * deep) * (1 - 0.8 * dead) + flash * 2;
+  bike.scene.environmentRotation.y = -(cam.rotation.y - T.headYaw(t));
+  const local = SUN.clone().applyAxisAngle(V(0, 1, 0), -(cam.rotation.y - T.headYaw(t)));
+  bike.sun.position.copy(local).multiplyScalar(8);
+  bike.sun.intensity = look.power * (1 - deep) + flash * 1.5;
+  const phase = (((p.s - T.TUNNEL.from - 7) % LAMP_STEP) + LAMP_STEP) % LAMP_STEP;
+  if (deep > 0) {
+    lamp.position.set(1.6, 3.2, phase - LAMP_STEP / 2);
+    lamp.intensity = deep * 8 * (1 - 0.97 * dead);
+  } else if (world.lampSpots) {
+    const { step, first } = world.lampSpots;
+    const u = (((p.s - first) % step) + step) % step;
+    lamp.position.set(-1.6, 3.2, (u < step / 2 ? u : u - step) * 0.35);
+    lamp.intensity = 3.2 * Math.exp(-((Math.min(u, step - u) / 9) ** 2));
+  } else lamp.intensity = 0;
+  if (look.night || dead) {
+    // light that comes back from the road
+    bike.scene.environmentIntensity += 0.2;
+  }
+  renderer.toneMappingExposure = look.exposure + deep * (look.night ? 0.2 : 0.5);
+
+  // mirrors
+  rear.position.copy(cam.position);
+  rear.rotation.set(-p.climb * 1 - 0.02, p.heading + Math.PI, 0);
+  renderer.setRenderTarget(bike.mirrorTarget);
+  renderer.shadowMap.autoUpdate = true;
+  if (weather.mesh) weather.mesh.visible = false;
+  renderer.render(scene, rear);
+  renderer.shadowMap.autoUpdate = false;
+  renderer.setRenderTarget(worldTarget);
+  if (weather.mesh) weather.mesh.visible = deep < 1;
+  renderer.render(scene, cam);
+  renderer.shadowMap.autoUpdate = true;
+  renderer.setRenderTarget(bikeTarget);
+  renderer.setClearColor(0x000000, 0);
+  renderer.clear();
+  renderer.render(bike.scene, rider);
+  renderer.setRenderTarget(null);
+  blur.uniforms.frame.value = grade.uniforms.frame.value = frame % 97;
+  grade.uniforms.fade.value = smooth(0, 0.45, t) * (T.fade ? 1 - smooth(...T.fade, t) : 1);
+  composer.render();
+}
+window.picture = async (t, quality = 0.95) => {
+  draw(t);
+  return new Promise((done) => renderer.domElement.toBlob(done, 'image/jpeg', quality));
+};
+window.send = async (t, name) => {
+  const r = await fetch('/frame/' + name, { method: 'POST', body: await window.picture(t) });
+  if (!r.ok) throw new Error('frame not saved');
+};
+window.record = async (count) => {
+  for (let i = 0; i < count; i++) await window.send(i / T.FPS, i);
+  window.finished = true;
+};
+window.ready = true;

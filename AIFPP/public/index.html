@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bike Ride Videos</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg: #14130f; --card: #1f1d18; --line: #38342b; --text: #efe9dc; --soft: #aaa292; --gold: #e0a83a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 28px; margin: 0 0 24px; }
+  h2 { font-size: 18px; margin: 0 0 14px; }
+  .top { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 22px; margin-bottom: 24px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  label { display: block; font-size: 14px; color: var(--soft); }
+  select { display: block; width: 100%; margin-top: 5px; padding: 10px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; font-weight: 600; padding: 12px 22px; border: 0; border-radius: 8px; background: var(--gold); color: #1a1509; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 400; }
+  button:disabled { opacity: .45; cursor: default; }
+  :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 20px; }
+  .song { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+  audio { height: 38px; flex: 1; min-width: 220px; }
+  progress { width: 100%; height: 10px; accent-color: var(--gold); }
+  .note { color: var(--soft); font-size: 14px; margin: 8px 0 0; }
+  .bad { color: #ff9c86; }
+  video { width: 100%; aspect-ratio: 9/16; background: #000; border-radius: 10px; display: block; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+  li:first-child { border-top: 0; }
+  li span { color: var(--soft); font-size: 14px; display: block; }
+  li button { padding: 7px 16px; flex: none; }
+  @media (max-width: 800px) { .top, .grid { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<main>
+  <h1>Bike Ride Videos</h1>
+  <div class="top">
+    <div>
+      <section>
+        <h2>New video</h2>
+        <div class="grid">
+          <label>Ending <select id="ending"></select></label>
+          <label>Place <select id="place"></select></label>
+          <label>Time of day <select id="time"></select></label>
+          <label>Weather <select id="weather"></select></label>
+        </div>
+        <div class="song">
+          <label>Song <select id="song"></select></label>
+          <div class="row" style="margin-top:12px">
+            <audio id="listen" controls preload="none"></audio>
+            <button class="quiet" id="add">Add a song</button>
+            <input type="file" id="file" accept=".mp3,.wav,.ogg,.m4a,.flac" hidden>
+          </div>
+        </div>
+        <div class="row">
+          <label style="flex:0 0 100%">Computer load <select id="power"></select></label>
+          <p class="note" id="computer" style="flex:0 0 100%;margin:0 0 6px"></p>
+          <button id="create">Create video</button>
+          <button class="quiet" id="stop" hidden>Stop</button>
+        </div>
+        <div id="status" role="status"></div>
+      </section>
+      <section>
+        <h2>Finished videos</h2>
+        <ul id="history"></ul>
+      </section>
+    </div>
+    <section>
+      <h2 id="title">Player</h2>
+      <video id="player" controls playsinline></video>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let state, busy = false, shown = '';
+const post = async (url, body) => {
+  const r = await fetch(url, { method: 'POST', body });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'That did not work.');
+  return d;
+};
+const say = (text, bad) => {
+  const p = document.createElement('p');
+  p.className = 'note' + (bad ? ' bad' : '');
+  p.textContent = text;
+  $('status').replaceChildren(p);
+};
+const fill = (id, list, first) => {
+  const old = $(id).value;
+  $(id).replaceChildren(...first.map(([v, t]) => new Option(t, v)), ...list.map(([v, t]) => new Option(t, v)));
+  $(id).value = old;
+  if ($(id).selectedIndex < 0) $(id).selectedIndex = 0;
+};
+/** Greys out what does not go together with the other choices. */
+function limits() {
+  const v = Object.fromEntries(['ending', 'place', 'time', 'weather'].map((k) => [k, $(k).value]));
+  const ok = (c) => state.pairs.some((p) => {
+    const [e, q] = p.split('|');
+    return (!c.ending || c.ending === e) && (!c.place || c.place === q) && (!c.time || state.fits[q].times.includes(c.time)) && (!c.weather || state.fits[q].weathers.includes(c.weather));
+  });
+  for (const k of Object.keys(v)) for (const o of $(k).options) o.disabled = !!o.value && !ok({ ...v, [k]: o.value });
+}
+const nice = (f) => f.replace(/\.\w+$/, '').replace(/^\d+-/, '').replace(/-/g, ' ');
+const duration = (s) => (s > 90 ? `about ${Math.round(s / 60)} minutes` : `about ${Math.max(5, Math.round(s / 5) * 5)} seconds`);
+function play(h) {
+  $('player').src = '/video/' + h.file;
+  $('title').textContent = state.endings[h.ending];
+  $('player').play().catch(() => {});
+}
+function draw(first) {
+  if (first) {
+    const any = [['', 'Surprise me']];
+    for (const [id, list] of [['ending', state.endings], ['place', state.places], ['time', state.times], ['weather', state.weathers]]) fill(id, Object.entries(list), any);
+  }
+  if (first) {
+    fill('power', Object.entries(state.powers).map(([k, v]) => [k, v + (k === state.computer.advice ? ' (best for this computer)' : '')]), []);
+    let saved = null;
+    try { saved = localStorage.power; } catch {}
+    $('power').value = state.powers[saved] ? saved : state.computer.advice;
+  }
+  $('computer').textContent = state.computer.problems.join(' ') || 'Open Core Temp to let the program watch the real temperature. Without it, only the load is limited.';
+  $('computer').classList.toggle('bad', state.computer.problems.length > 0);
+  const key = state.songs.join();
+  if (fill.songs !== key) fill('song', state.songs.map((s) => [s, nice(s)]), [['', 'Surprise me'], ['none', 'No music']]);
+  fill.songs = key;
+  limits();
+  const j = state.job;
+  busy = !!j?.running;
+  $('create').disabled = busy || state.computer.problems.length > 0;
+  $('stop').hidden = !busy;
+  if (busy) {
+    const box = document.createElement('div');
+    const bar = document.createElement('progress');
+    if (j.done) [bar.value, bar.max] = [j.done, j.total];
+    const p = document.createElement('p');
+    p.className = 'note';
+    const left = j.done > 30 ? `, ${duration(((Date.now() - j.drawing) / j.done) * (j.total - j.done) / 1000)} left` : '';
+    p.textContent = `${j.stage}${j.done ? ` ${Math.floor((j.done / j.total) * 100)}%` : ''}${left}${j.temperature ? `, processor ${j.temperature} °C` : j.load ? `, processor load ${j.load}%` : ''}`;
+    const q = document.createElement('p');
+    q.className = 'note';
+    if (j.plan) q.textContent = `${state.endings[j.plan.ending]}. ${state.places[j.plan.place]}, ${state.times[j.plan.time].toLowerCase()}, ${state.weathers[j.plan.weather].toLowerCase()}.`;
+    box.style.marginTop = '18px';
+    box.append(bar, p, q);
+    $('status').replaceChildren(box);
+  } else if (j && shown !== j.started) {
+    shown = j.started;
+    if (j.error) say(j.error === 'stopped' ? 'Stopped. Nothing was saved.' : j.error, j.error !== 'stopped');
+    else say('Your video is ready.');
+  }
+  const list = [...state.history].reverse();
+  const now = JSON.stringify(list);
+  if (draw.last !== now) {
+    draw.last = now;
+    $('history').replaceChildren(...list.map((h) => {
+      const li = document.createElement('li');
+      const text = document.createElement('div');
+      text.textContent = state.endings[h.ending] ?? h.ending;
+      const small = document.createElement('span');
+      small.textContent = [state.places[h.place], state.times[h.time], state.weathers[h.weather], h.song ? nice(h.song) : 'No music', `${h.seconds} s`, new Date(h.date).toLocaleString()].join(', ');
+      text.append(small);
+      const b = document.createElement('button');
+      b.className = 'quiet';
+      b.textContent = h.there ? 'Play' : 'Deleted';
+      b.disabled = !h.there;
+      b.onclick = () => play(h);
+      li.append(text, b);
+      return li;
+    }));
+    if (!list.length) $('history').innerHTML = '<li><span>No videos yet. Press "Create video" to make the first one.</span></li>';
+    const newest = list.find((h) => h.there);
+    if (newest && !$('player').src) {
+      $('player').src = '/video/' + newest.file;
+      $('title').textContent = state.endings[newest.ending];
+    }
+  }
+}
+async function load(first) {
+  try {
+    const r = await fetch('/api/state');
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    state = d;
+    draw(first || !$('ending').options.length);
+  } catch (e) {
+    say(e instanceof TypeError ? 'The program is not running. Start it again with "npm start".' : e.message, true);
+  }
+}
+for (const id of ['ending', 'place', 'time', 'weather']) $(id).onchange = limits;
+$('power').onchange = () => { try { localStorage.power = $('power').value; } catch {} };
+$('song').onchange = () => {
+  const s = $('song').value;
+  $('listen').pause();
+  if (s && s !== 'none') $('listen').src = '/music/' + encodeURIComponent(s);
+  else $('listen').removeAttribute('src');
+};
+$('create').onclick = async () => {
+  $('create').disabled = true;
+  try {
+    await post('/api/create', JSON.stringify(Object.fromEntries(['ending', 'place', 'time', 'weather', 'song', 'power'].map((k) => [k, $(k).value]))));
+    await load();
+  } catch (e) {
+    say(e.message, true);
+    $('create').disabled = false;
+  }
+};
+$('stop').onclick = () => post('/api/stop').catch((e) => say(e.message, true));
+$('add').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const f = $('file').files[0];
+  $('file').value = '';
+  if (!f) return;
+  try {
+    const { name } = await post('/api/song?name=' + encodeURIComponent(f.name), f);
+    await load();
+    $('song').value = name;
+    $('song').onchange();
+    say('The song was added.');
+  } catch (e) {
+    say(e.message, true);
+  }
+};
+load(true);
+setInterval(() => load(), 1500);
+</script>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "aifpp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/server.mjs",
+    "create": "node scripts/create.mjs",
+    "check": "node scripts/check-rides.mjs"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  }
+}

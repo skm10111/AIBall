@@ -1,0 +1,266 @@
+// Builds the sound track of a ride: engine, wind, weather, events, the hit and the music.
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ffmpeg } from './computer.mjs';
+import { curve, makeRide, random } from '../src/story.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const musicFolder = path.join(root, 'music');
+const SR = 48000;
+const db = (x) => 10 ** (x / 20);
+/** Calm songs that have a wilder version of the same tune, used for the last scene. */
+const TWINS = { '01-road-1-chill.mp3': '02-road-1-fight.mp3', '03-cliff-road-chill.mp3': '04-cliff-road-fight.mp3' };
+export const songs = () => fs.readdirSync(musicFolder).filter((f) => /\.(mp3|wav|ogg|m4a|flac)$/i.test(f) && f !== 'song-samples.mp3').sort();
+
+const decode = (file, filter = 'anull') => {
+  const b = execFileSync(ffmpeg, ['-v', 'error', '-i', file, '-af', filter, '-ac', '1', '-ar', String(SR), '-f', 'f32le', '-'], { maxBuffer: 1e9 });
+  return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
+};
+const clips = new Map();
+const clip = (name, filter) => {
+  const key = `${name}|${filter}`;
+  if (!clips.has(key)) {
+    const chosen = fs.readdirSync(path.join(root, 'sounds')).find((f) => f.startsWith(name) && f.endsWith('.wav'));
+    clips.set(key, decode(chosen ? path.join(root, 'sounds', chosen) : path.join(root, 'sounds/source', `${name}.flac`), filter));
+  }
+  return clips.get(key);
+};
+/** Loudest third of a second, in dB. */
+const loudest = (b) => {
+  const w = Math.min(b.length, Math.round(SR * 0.3));
+  let sum = 0;
+  let max = 0;
+  for (let i = 0; i < b.length; i++) {
+    sum += b[i] ** 2 - (i >= w ? b[i - w] ** 2 : 0);
+    if (sum > max) max = sum;
+  }
+  return 10 * Math.log10(max / w + 1e-12);
+};
+
+// from, length: the used part of the recording. level: how loud its loudest moment is (dB), or gain: change of its own level.
+const CUES = {
+  'horn-pass': { clip: 'horn-3', gain: -2, out: 0.3 },
+  beep: { clip: 'horn-1', gain: 0 },
+  'horn-front': { clip: 'horn-2', gain: -3, from: 0.05, rate: 1.12, rise: 4, untilHit: true },
+  'van-pass': { clip: 'van', from: 9.6, length: 6.4, gain: -4, in: 0.8, out: 1.2 },
+  'car-pass': { clip: 'car-pass', from: 2.6, length: 6.6, gain: -2, in: 0.6, out: 1 },
+  'car-fast': { clip: 'car-fast', from: 8, length: 6, level: -17, in: 0.8, out: 1.5 },
+  'truck-pass': { clip: 'truck', from: 28, length: 5, level: -16, in: 2, out: 2 },
+  'truck-near': { clip: 'truck', from: 26, gain: -2, in: 2, out: 0.3 },
+  'skid-short': { clip: 'skid-short', from: 18, length: 1.5, gain: -3, in: 0.03, out: 0.25 },
+  'skid-long': { clip: 'skid-long', from: 3.4, level: -18, in: 0.06, out: 0.12 },
+  'side-swipe': { clip: 'side-swipe', from: 0, length: 4, level: -19, untilHit: true },
+  gallop: { clip: 'gallop', from: 8.6, length: 1.6, level: -17, in: 0.15, out: 0.2, untilHit: true },
+  rockfall: { clip: 'collapse', from: 1, length: 4, level: -18, in: 0.5, untilHit: true },
+  stones: { clip: 'stones', from: 2.4, length: 3, level: -17, untilHit: true },
+  gust: { clip: 'wind-gusty', from: 6, length: 3, level: -18, in: 0.35, out: 1.4 },
+  bumps: { clip: 'hit-3', bumps: true, level: -21 },
+  'lamp-off': { clip: 'hit-3', from: 0, length: 0.14, level: -20, rate: 1.7, out: 0.1 },
+  'thunder-near': { clip: 'thunder-near', from: 0, length: 9, level: -15, in: 0.03, out: 4 },
+  'thunder-roll': { clip: 'thunder-roll', from: 0, length: 10, level: -17, in: 0.1, out: 4 },
+  'thunder-far': { clip: 'thunder-far', from: 0, length: 9, level: -19, in: 0.3, out: 4 },
+};
+const AMBIENT = {
+  rain: [['rain', -25]],
+  storm: [['rain', -22], ['wind-gusty', -27]],
+  snow: [['wind-snow', -26]],
+  wind: [['wind-gusty', -23]],
+  clear: [],
+};
+
+/** Writes the sound track of the plan to `out` and returns its peak and loudness. */
+export function makeSound(plan, out) {
+  const ride = makeRide(plan);
+  const { hit, end } = ride;
+  const rnd = random(plan.seed + 1);
+  const N = Math.round(end * SR);
+  const bus = () => new Float32Array(N);
+  const [eng, fx, echo, air, music] = [bus(), bus(), bus(), bus(), bus()];
+  const at = (b, p) => {
+    const i = Math.floor(p);
+    const f = p - i;
+    return i < 0 || i + 1 >= b.length ? 0 : b[i] * (1 - f) + b[i + 1] * f;
+  };
+  const add = (o, from, to, fn) => {
+    for (let i = Math.max(0, Math.round(from * SR)); i < Math.min(N, Math.round(to * SR)); i++) o[i] += fn(i / SR);
+  };
+  const looper = (b, from, length, cross) => (p) => {
+    const L = length * SR;
+    const X = cross * SR;
+    const x = p % L;
+    const v = at(b, from * SR + x);
+    if (p < L || x >= X) return v;
+    const k = ((x / X) * Math.PI) / 2;
+    return v * Math.sin(k) + at(b, from * SR + L + x) * Math.cos(k);
+  };
+  /** Slow values are worked out 100 times a second and joined with lines. */
+  const slow = (fn) => {
+    const v = Float32Array.from({ length: Math.ceil(end * 100) + 2 }, (_, i) => fn(i / 100));
+    return (t) => at(v, t * 100);
+  };
+
+  // --- engine: its note follows the speed, and rises when it pulls ---
+  const cruise = ride.place.cruise;
+  const pull = slow((t) => {
+    const a = (ride.speedKmh(Math.min(hit, t + 0.15)) - ride.speedKmh(t - 0.15)) / 3.6 / 0.3;
+    return Math.max(-1, Math.min(1, a / 4));
+  });
+  const flying = ride.engineCut ?? 1e9;
+  const rate = slow((t) => {
+    if (t > flying) return 1.18 + 0.2 * Math.min(1, (t - flying) / 0.4);
+    const gear = t < 5.2 ? 0.55 : 0;
+    return Math.max(0.68, 0.7 + (0.3 + gear) * Math.min(1.35, ride.speedKmh(t) / cruise) + 0.13 * pull(t));
+  });
+  const shift = curve([[5, 1], [5.15, 0.45], [5.4, 1]]);
+  const gain = slow((t) => shift(t) * (pull(t) < -0.25 ? Math.max(0.32, 1 + pull(t) * 1.3) : 1 + 0.25 * Math.max(0, pull(t))) * (ride.fade && t > ride.fade[1] - 0.4 ? Math.max(0, 1 - (t - ride.fade[1] + 0.4) / 0.9) : 1));
+  const [e1, e2] = [clip('engine-1', 'lowpass=f=1400'), clip('engine-2')];
+  const loop = looper(clip('engine-3'), 0.4, 11, 0.5);
+  const first = curve([[0, 1], [3, 1], [4.4, 0]]);
+  const second = curve([[3, 0], [4.2, 1]]);
+  add(eng, 0, 4.4, (t) => at(e2, t * SR) * first(t) * db(-2));
+  let p = 0;
+  const stop = ride.safe ? end : hit;
+  add(eng, 3, stop, (t) => {
+    p += rate(t) * (1 + 0.012 * Math.sin(t * 2.1) + 0.008 * Math.sin(t * 5.3));
+    return loop(p) * gain(t) * second(t) * db(-4);
+  });
+
+  // --- wind of the ride, and the weather; both are quiet in the tunnel ---
+  const inside = slow((t) => {
+    if (!ride.tunnel) return 0;
+    const s = ride.bikeS(Math.min(t, hit));
+    return Math.max(0, Math.min(1, (s - ride.tunnel.from) / 6 + 0.5, (ride.tunnel.to - s) / 6 + 0.5));
+  });
+  const wind = looper(clip('wind-ride', 'highpass=f=120'), 0.5, 11.5, 0.8);
+  let wp = 0;
+  add(air, 2.6, stop, (t) => {
+    wp++;
+    const v = ride.speedKmh(t) / 88;
+    return wind(wp) * 0.4 * v * v * (1 - 0.65 * inside(t)) * (1 + 0.7 * Math.abs(ride.gust(t))) * (t > flying ? 1.8 : 1);
+  });
+  const beds = [...AMBIENT[plan.weather]];
+  if (ride.place.land === 'coast') beds.push(['surf', -30]);
+  for (const [name, level] of beds) {
+    const b = clip(name, 'highpass=f=60');
+    const k = db(level - loudest(b));
+    const long = Math.min(20, b.length / SR - 2.2);
+    const bed = looper(b, 0.5, long, 1.5);
+    let q = 0;
+    const last = ride.safe ? curve([[end - 1.6, 1], [end - 0.1, 0]]) : curve([[hit, 1], [hit + 0.05, 0.4], [hit + 4.4, 0]]);
+    add(air, 0, end, (t) => bed(q++) * k * Math.min(1, t / 0.6) * (1 - 0.88 * inside(t)) * last(t));
+  }
+
+  // --- the events ---
+  const play = (o, name, t0, extra = {}) => {
+    const c = CUES[name];
+    const b = clip(c.clip);
+    const speed = c.rate ?? 1;
+    const from = (c.from ?? 0) * SR;
+    let length = extra.length ?? c.length ?? (b.length - from) / SR / speed;
+    if (c.untilHit) length = Math.min(length, hit - t0);
+    if (t0 < hit) length = Math.min(length, hit - t0 + (name.startsWith('thunder') ? 3 : 0));
+    if (length <= 0) return;
+    const own = c.level === undefined ? c.gain : c.level - loudest(b.subarray(from, from + Math.ceil(length * SR * speed)));
+    const k = db(own + (extra.gain ?? 0));
+    const [fi, fo] = [c.in ?? 0.02, c.untilHit ? 0.004 : c.out ?? 0.05];
+    add(o, t0, t0 + length, (t) => {
+      const u = t - t0;
+      return at(b, from + u * SR * speed) * k * db((c.rise ?? 0) * u) * Math.min(1, u / fi, Math.max(0, length - u) / fo);
+    });
+  };
+  for (const { name, at: t0, ...extra } of ride.cues) {
+    if (name === 'fuel-beep') add(fx, t0, t0 + 0.24, (t) => (t - t0 < 0.09 || t - t0 > 0.13 ? 0.055 * Math.sin(2 * Math.PI * 1870 * t) * Math.min(1, (t - t0) / 0.006, Math.max(0, t0 + 0.24 - t) / 0.02) : 0));
+    else if (CUES[name].bumps) for (let u = 0; u < extra.length; u += 0.16 + 0.3 * rnd()) play(fx, name, t0 + u, { length: 0.3, gain: -7 * rnd() });
+    else play(extra.echo ? echo : fx, name, t0, extra);
+  }
+  // tunnel echo: short repeating delays
+  if (ride.tunnel) {
+    const wet = bus();
+    for (const [d, back] of [[0.0437, 0.72], [0.0571, 0.7], [0.0683, 0.68], [0.0797, 0.66]]) {
+      const n = Math.round(d * SR);
+      const line = new Float32Array(N);
+      let low = 0;
+      const last = Math.min(N, Math.round(stop * SR));
+      for (let i = n; i < last; i++) {
+        const x = eng[i] * 0.5 * inside(i / SR) + echo[i];
+        low += 0.35 * (line[i - n] - low);
+        line[i] = x + low * back;
+        wet[i] += (line[i] - x) * 0.22;
+      }
+    }
+    for (let i = 0; i < N; i++) fx[i] += wet[i];
+  }
+  for (let i = 0; i < N; i++) fx[i] += echo[i];
+
+  // --- the hit, then the dark: dying engine, a long far horn, the last piece, silence ---
+  if (!ride.safe) {
+    const long = ['rocks', 'off-hill'].includes(plan.ending);
+    const b = clip(long ? 'hit-2' : 'hit-1');
+    const k = long ? db(loudest(clip('hit-1')) + 5 - loudest(b)) : db(6);
+    add(fx, hit, hit + (long ? 3 : 2), (t) => at(b, (t - hit) * SR) * k * Math.min(1, (hit + (long ? 3 : 2) - t) / 0.6));
+    let q = 0.8 * SR;
+    const [r, g] = [curve([[hit + 0.7, 1], [hit + 2, 0.85], [hit + 3.7, 0.42]]), curve([[hit + 0.7, 0], [hit + 1.1, 1], [hit + 2.4, 0.8], [hit + 3.8, 0]])];
+    add(eng, hit + 0.7, hit + 3.8, (t) => {
+      q += r(t);
+      return at(e1, q) * g(t) * db(-1);
+    });
+    const horn = clip('horn-2', 'lowpass=f=1800');
+    add(fx, hit + 1.4, hit + 4, (t) => at(horn, (t - hit - 1.4) * SR) * db(-7) * Math.min(1, (hit + 4 - t) / 0.3));
+    const piece = clip('hit-3');
+    add(fx, hit + 3.9, hit + 5, (t) => at(piece, (t - hit - 3.9) * SR) * db(-3) * Math.min(1, (hit + 5 - t) / 0.25));
+  }
+
+  // --- music ---
+  if (plan.song) {
+    const file = path.join(musicFolder, path.basename(plan.song));
+    const main = decode(file);
+    const quiet = slow((t) => ride.calm.reduce((k, [a, b]) => Math.min(k, 1 - 0.9 * Math.max(0, Math.min(1, (t - a) / 0.12 + 1, (b - t) / 0.5 + 1))), 1));
+    const body = (b) => {
+      let sum = 0;
+      const n = Math.min(b.length, 60 * SR);
+      for (let i = 0; i < n; i += 4) sum += b[i] ** 2;
+      return 10 * Math.log10((sum * 4) / n + 1e-12);
+    };
+    const twin = TWINS[path.basename(plan.song)];
+    const other = twin && fs.existsSync(path.join(musicFolder, twin)) ? decode(path.join(musicFolder, twin)) : null;
+    const turn = ride.endingAt;
+    const songGain = db(-25.5 - body(main));
+    const loopSong = (b) => (x) => at(b, x % Math.max(1, b.length - 2));
+    const [m1, m2] = [loopSong(main), other && loopSong(other)];
+    const rise = curve([[1.5, 0], [4, 0.6], [6, 1], [turn, 1], [Math.max(turn + 1, hit - 0.5), ride.safe ? 1 : 1.3]]);
+    const m2Gain = other ? db(-25.5 - body(other)) : 0;
+    const leave = ride.safe ? curve([[end - 2.4, 1], [end - 0.2, 0]]) : () => 1;
+    add(music, 1.5, stop, (t) => {
+      const change = other ? Math.max(0, Math.min(1, (t - turn) / 0.35)) : 0;
+      const a = change < 1 ? m1((t - 1.5) * SR) * songGain * (1 - change) : 0;
+      const b = change > 0 ? m2((t - turn) * SR) * m2Gain * change : 0;
+      return (a + b) * rise(t) * quiet(t) * leave(t) * (1 - 0.35 * inside(t));
+    });
+  }
+
+  const mix = bus();
+  for (let i = 0; i < N; i++) mix[i] = eng[i] + fx[i] + air[i] + music[i];
+  // a very short fade takes away the click at the end of the ride
+  const temp = `${out}.f32`;
+  fs.writeFileSync(temp, Buffer.from(mix.buffer));
+  execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'f32le', '-ar', String(SR), '-ac', '1', '-i', temp, '-af', 'volume=0.5dB,alimiter=limit=0.8:level=false:attack=2:release=80', '-c:a', 'flac', '-sample_fmt', 's16', out]);
+  fs.unlinkSync(temp);
+  const parts = { eng, fx, air, music };
+  const level = (b, a, z) => {
+    let sum = 0;
+    for (let i = Math.round(a * SR); i < Math.round(z * SR); i++) sum += b[i] ** 2;
+    return Math.round(10 * Math.log10(sum / ((z - a) * SR) + 1e-9));
+  };
+  return { hit, end, levels: Object.fromEntries(Object.entries(parts).map(([k, b]) => [k, { ride: level(b, 9, hit - 1), lastSecond: level(b, hit - 1, hit), hit: level(b, hit, Math.min(end, hit + 0.4)), lastPart: level(b, end - 1.2, end) }])), info: spawnSync(ffmpeg, ['-hide_banner', '-nostats', '-i', out, '-af', 'ebur128,volumedetect', '-f', 'null', '-'], { encoding: 'utf8' }).stderr };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [planFile, out] = process.argv.slice(2);
+  const r = makeSound(JSON.parse(fs.readFileSync(planFile, 'utf8')), out);
+  const loud = [...r.info.matchAll(/t:\s*([\d.]+).*? M:\s*(-?[\d.]+)/g)].map((x) => [+x[1], +x[2]]);
+  const max = (a, b) => Math.max(...loud.filter(([t]) => t >= a && t <= b).map((x) => x[1]));
+  console.log(path.basename(planFile), 'peak', r.info.match(/max_volume: (.*)/)?.[1], '| loudest in the ride', max(5, r.hit - 0.1), '| at the hit', max(r.hit, r.hit + 0.6), '| last second', max(r.end - 0.8, r.end));
+  if (process.argv.includes('-v')) console.log(JSON.stringify(r.levels));
+}
