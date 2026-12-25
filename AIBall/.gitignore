@@ -1,0 +1,10 @@
+node_modules
+dist
+output/*
+!output/.gitkeep
+data/*
+!data/.gitkeep
+.env
+.env.local
+*.log
+coverage
