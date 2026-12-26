@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { NOISE, V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
 import { makeLand } from './land.js';
+import { buildOffroad } from './offroad.js';
 import { buildProps } from './props.js';
 
 export const LAMP_STEP = 11;
@@ -291,10 +292,17 @@ export function buildWorld(renderer, ride, look) {
   // --- land ---
   {
     const cols = steep ? [0, 3, 6.4, 7.2, 8, 8.8, 9.6, 11, 13, 15, 17.5, 20, 23, 27, 32, 38, 46, 56, 68, 84, 105, 135, 180, 240, 330, 480, 700] : [0, 3, 6.4, 7.5, 9, 10, 12, 15, 19, 24, 31, 40, 52, 68, 90, 120, 160, 220, 320, 480, 700];
+    // finer ground where the bike leaves the road
+    if (ride.trail) for (let x = 7; x <= 34; x += 1.5) if (!cols.some((c) => Math.abs(c - x) < 0.6)) cols.push(x);
+    cols.sort((a, b) => a - b);
     const xs = [...cols.slice(1).reverse().map((c) => -c), ...cols];
     const rows = [];
     for (let s = START - 200; s <= FINISH + 300; s += steep ? 3 : 4) rows.push(s);
     if (ride.tunnel) for (const q of [TUNNEL.from, TUNNEL.to]) rows.push(q - 0.3, q + 0.3);
+    if (ride.jump) {
+      const lip = ride.bikeS(ride.jump.lip);
+      for (let s = lip - ride.jump.long; s < lip + 5; s += 0.8) rows.push(s + 0.013);
+    }
     rows.sort((a, b) => a - b);
     const pos = [];
     const col = [];
@@ -355,6 +363,9 @@ export function buildWorld(renderer, ride, look) {
   const m4 = new THREE.Matrix4();
   const tint = new THREE.Color();
   const grass = [];
+  /** No grass on the earth track and on the railway. */
+  const bare = (s, x) => [[ride.trail, 1.9], [ride.rail, 2.8]].some(([way, w]) => way && s > way.from && s < way.to && Math.abs(x - way.x(s)) < w);
+  const offRoad = (s, side) => side > 0 && !!ride.trail && s > ride.trail.from - 4 && s < ride.trail.to + 4;
   const grassy = place.land !== 'desert' && !place.flags && look.snow < 0.5;
   for (let s0 = -20; grassy && s0 < NEAR; s0 += 40) {
     if (s0 > TUNNEL.from - 1 && s0 + 40 < TUNNEL.to + 1) continue;
@@ -365,7 +376,7 @@ export function buildWorld(renderer, ride, look) {
       const s = s0 + rnd() * 40;
       const left = rnd() < (steep ? 0.8 : 0.5);
       const x = roadX(s) + (left ? (wide ? (rnd() < 0.2 ? -rr(6, 6.6) : -19.4 - rnd() ** 1.9 * 42) : -(6.3 + rnd() ** 1.9 * (steep ? 24 : 42))) : 6.3 + rnd() ** 1.9 * (steep ? 3 : 42));
-      const size = inTunnel(s) || (ride.sideRoad !== null && Math.abs(s - ride.sideRoad) < 4.5 && !left) ? 0 : rr(0.7, 1.7);
+      const size = inTunnel(s) || (ride.sideRoad !== null && Math.abs(s - ride.sideRoad) < 4.5 && !left) || bare(s, x - roadX(s)) ? 0 : rr(0.7, 1.7);
       m4.makeRotationY(rnd() * 6.28).scale(V(size, size * rr(0.7, 1.2), size)).setPosition(x, land(x, s) - 0.05, -s);
       im.setMatrixAt(i, m4);
       im.setColorAt(i, tint.setHSL(rr(0.13, 0.23), rr(0.35, 0.55), rr(0.17, 0.31)));
@@ -378,10 +389,11 @@ export function buildWorld(renderer, ride, look) {
   const steel = mat(0x85837e, 0.85, 0.15, { side: THREE.DoubleSide });
   const tools = { scene, ride, look, place, land, sea, inTunnel, strip, flat, steel, NEAR, FINISH, TUNNEL, steep, wide, m4 };
   const extra = buildProps(tools);
+  const offroad = buildOffroad(tools);
 
   // --- markers and signs ---
   const marks = [];
-  for (let s = 0; s < NEAR; s += 25) if (!inTunnel(s) && !(ride.sideRoad !== null && Math.abs(s - ride.sideRoad) < 24) && !(ride.bend !== null && s > ride.bend - 4)) for (const side of [-1, 1]) marks.push([s, side]);
+  for (let s = 0; s < NEAR; s += 25) if (!inTunnel(s) && !(ride.sideRoad !== null && Math.abs(s - ride.sideRoad) < 24) && !(ride.bend !== null && s > ride.bend - 4)) for (const side of [-1, 1]) if (!offRoad(s, side)) marks.push([s, side]);
   const posts = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.95, 0.05), mat(0xd8d4c8, 0.7), marks.length);
   const eyes = new THREE.InstancedMesh(new THREE.BoxGeometry(0.07, 0.12, 0.06), glow(0xff5a20, 1.3), marks.length);
   marks.forEach(([s, side], i) => {
@@ -391,6 +403,7 @@ export function buildWorld(renderer, ride, look) {
   posts.castShadow = true;
   scene.add(posts, eyes);
   const sign = (s, side, w, h, draw, y = 2.3) => {
+    if (offRoad(s, side) || ride.radars.some((r) => s > r.s - 90 && s < r.s + 20)) return;
     const x = roadX(s) + side * 6.1;
     const base = land(x, s);
     mesh(scene, new THREE.CylinderGeometry(0.045, 0.045, y + h / 2, 10), steel, x, base + (y + h / 2) / 2, -s - 0.05);
@@ -437,5 +450,5 @@ export function buildWorld(renderer, ride, look) {
   if (ride.tunnel && TUNNEL.from > 140) sign(TUNNEL.from - 62, 1, 1.15, 1.05, triangle);
   if (ride.length > 420) sign(330 + (ride.plan.seed % 60), 1, 2.1, 1.2, board('FUEL', '9 km'), 2.7);
 
-  return { scene, env, sun, backdrop, grass, cave, sky: skyMesh.material, land, ...extra };
+  return { scene, env, sun, backdrop, grass, cave, sky: skyMesh.material, land, offroad, ...extra };
 }

@@ -19,5 +19,47 @@
       "oncoming"
     ],
     "song": "05-run-on-the-expressway.mp3"
+  },
+  {
+    "id": "ride-2026-12-26-09-52-28",
+    "date": "2026-12-26T09:53:48.047Z",
+    "file": "ride-2026-12-26-09-52-28.mp4",
+    "seconds": 55,
+    "twist": "petrol",
+    "seed": 66736640,
+    "ending": "brake",
+    "place": "snow-mountain",
+    "road": "two",
+    "time": "day",
+    "weather": "wind",
+    "events": [
+      "overtaken",
+      "big-truck",
+      "truck-gap",
+      "speed-bike",
+      "speed-check"
+    ],
+    "song": "08-country-circuit.mp3"
+  },
+  {
+    "id": "ride-2026-12-26-09-57-27",
+    "date": "2026-12-26T09:58:39.255Z",
+    "file": "ride-2026-12-26-09-57-27.mp4",
+    "seconds": 53,
+    "twist": "squeeze",
+    "seed": 750568001,
+    "ending": "between-trucks",
+    "place": "alps",
+    "road": "two",
+    "time": "day",
+    "weather": "rain",
+    "events": [
+      "view",
+      "oncoming",
+      "fuel",
+      "near-miss",
+      "sprint"
+    ],
+    "song": "06-car-chasing-pew-pew.mp3"
   }
 ]

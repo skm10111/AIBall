@@ -24,6 +24,9 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     if (s > TUNNEL.from - 6 && s < TUNNEL.to + 6 && Math.abs(d) < 17) return false;
     if (sideRoad !== null && d > 0 && ((Math.abs(s - sideRoad) < 8 && d < 90) || (s < sideRoad + 60 && s > sideRoad - WALL.length && d < 10))) return false;
     if (wide && d < 0 && d > -20) return false;
+    if (d > 0 && ride.trail && s > ride.trail.from - 25 && s < ride.trail.to + 12 && d < ride.trail.x(s) + 5.5) return false;
+    if (d > 0 && ride.rail && s > ride.rail.from && Math.abs(d - ride.rail.x(s)) < 7) return false;
+    if (d > 0 && ride.radars.some((r) => s > r.s - 60 && s < r.s + 3 && d < 11)) return false;
     return true;
   };
 
@@ -228,6 +231,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     const cuts = [[TUNNEL.from - 1, TUNNEL.to + 1]];
     if (sideRoad !== null && side > 0) cuts.push([sideRoad - WALL.length - 8, sideRoad + 70]);
     if (bend !== null && side > 0) cuts.push([bend - 12, bend + 95]);
+    if (ride.trail && side > 0) cuts.push([ride.trail.from - 6, ride.trail.to + 6]);
     let list = [[a, b]];
     for (const [f, t] of cuts) list = list.flatMap(([p, q]) => (t <= p || f >= q ? [[p, q]] : [[p, Math.min(q, f)], [Math.max(p, t), q]].filter(([u, v]) => v - u > 1)));
     return list;

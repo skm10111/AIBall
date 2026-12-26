@@ -13,8 +13,8 @@ const lastUse = (history, key, value) => {
   for (let i = history.length - 1; i >= 0; i--) if (history[i][key] === value) return history.length - 1 - i;
   return Infinity;
 };
-export function possibleEvents(ending, road) {
-  return Object.keys(EVENTS).filter((e) => EVENTS[e].roads.includes(road) && !EVENTS[e].notWith?.includes(ending));
+export function possibleEvents(ending, road, place) {
+  return Object.keys(EVENTS).filter((e) => EVENTS[e].roads.includes(road) && (!EVENTS[e].land || EVENTS[e].land.includes(PLACES[place].land)) && !EVENTS[e].notWith?.includes(ending));
 }
 
 /** `choice` may fix the ending, place, time, weather or song; everything else is chosen here. */
@@ -46,18 +46,21 @@ export function makePlan(history, choice = {}, seed = Math.floor(Math.random() *
   const roads = PLACES[place].roads.filter((r) => ENDINGS[ending].roads.includes(r));
   for (let i = 0; i < 400; i++) {
     const road = pick(roads);
-    const pool = possibleEvents(ending, road);
+    const pool = possibleEvents(ending, road, place);
     // the version of this ending that was not shown for the longest time
     const shown = history.filter((h) => h.ending === ending).map((h) => h.twist);
     const old = (w) => shown.lastIndexOf(w);
     const fresh = [...ENDINGS[ending].twists].sort((a, b) => old(a) - old(b));
     const twist = pick(fresh.filter((w) => old(w) === old(fresh[0])));
     const base = { twist, seed: Math.floor(rnd() * 2 ** 31), ending, place, road, time: choice.time ?? pick(PLACES[place].times), weather: choice.weather ?? pick(PLACES[place].weathers) };
-    // two different events at least, and more until the video is long enough
-    const events = [];
-    // a good ride has an overtake and a look around
-    for (const e of rnd() < 0.5 ? ['overtake', 'view'] : ['view', 'overtake']) events.push(e);
-    while (events.length < 3 || (makeRide({ ...base, events }).end < SHORTEST && events.length < pool.length)) events.splice(Math.floor(rnd() * (events.length + 1)), 0, pick(pool.filter((q) => !events.includes(q))));
+    // any events in any order; one that was not shown for a long time has a better chance
+    const age = (e) => Math.min(6, 1 + [...history].reverse().findIndex((h) => h.events?.includes(e)) || 6);
+    const draw = (list) => {
+      let r = rnd() * list.reduce((sum, e) => sum + age(e), 0);
+      return list.find((e) => (r -= age(e)) < 0) ?? list.at(-1);
+    };
+    const events = [draw(pool.filter((e) => EVENTS[e].wild))];
+    while (events.length < 3 || (makeRide({ ...base, events }).end < SHORTEST && events.length < pool.length)) events.splice(Math.floor(rnd() * (events.length + 1)), 0, draw(pool.filter((q) => !events.includes(q))));
     // some night roads have few events: a second overtake, not right after the first one
     if (makeRide({ ...base, events }).end < SHORTEST) {
       const first = events.indexOf('overtake');

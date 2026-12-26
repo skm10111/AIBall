@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const ffmpeg = process.env.FFMPEG_PATH ?? path.resolve(root, '../AIBall/node_modules/ffmpeg-static/ffmpeg.exe');
+const ffmpegs = ['../AIBall/node_modules', '../node_modules'].map((d) => path.resolve(root, d, 'ffmpeg-static/ffmpeg.exe'));
+export const ffmpeg = process.env.FFMPEG_PATH ?? ffmpegs.find((f) => fs.existsSync(f)) ?? ffmpegs[0];
 export const chrome = process.env.CHROME_PATH ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 
 /**

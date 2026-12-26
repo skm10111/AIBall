@@ -6,8 +6,16 @@ import { ENDINGS, PLACES } from './places.js';
 export const FPS = 30;
 export const LANE = 1.9;
 /** Rear and front of each vehicle, measured from its own origin. */
-export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8] };
-export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8 };
+export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], racer: [-2.1, 2.1], superbike: [-1, 1], loco: [-8.5, 8.5], wagon: [-8, 8] };
+export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, racer: 0.86, superbike: 0.35, loco: 1.5, wagon: 1.45 };
+/** Sideways place of the railway where the bike races the train. */
+const RAILS = 19.2;
+const soft = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+/** Height of the ground beside the road, compared with the road. */
+export const shoulder = (x) => -0.015 - 0.125 * Math.min(1, Math.max(0, (Math.abs(x) - 4.1) / 2.5));
 
 /** A wall beside the road in front of a side road: sideways place, end before the side road, length. */
 export const WALL = { x: 7.9, gap: 2.3, length: 130 };
@@ -108,7 +116,7 @@ export function makeRide(plan) {
   const actors = [];
   const cues = [];
   const blinks = [];
-  const ride = { plan, place, wide, wet, actors, cues, blinks, tunnel: null, sideRoad: null, bend: null, lowFuel: 1e9, lightsOff: null, drop: null, calm: [] };
+  const ride = { plan, place, wide, wet, actors, cues, blinks, tunnel: null, sideRoad: null, bend: null, lowFuel: 1e9, lightsOff: null, drop: null, calm: [], straights: [], radars: [], trail: null, rail: null, jump: null, tumble: null };
   const pin = (t) => Object.entries(rest).forEach(([name, v]) => keys[name].push([t, v]));
   const at = (name, t0, list) => list.forEach(([u, v]) => keys[name].push([t0 + u, v]));
   const cue = (name, t, extra = {}) => cues.push({ name, at: t, ...extra });
@@ -135,6 +143,22 @@ export function makeRide(plan) {
     blink(t0 + 2, t0 + 3.9);
   };
 
+  /** Full speed through the gap between two trucks; m is the second in the middle of it. */
+  const betweenTrucks = (m, last) => {
+    const list = [[-10, 170], [-5, 62], [-2, 20], [-0.65, 1.2], [0, -5.8], [0.7, -13], [3, -45], [6, -90]];
+    add('truck', { last, s: ahead(m, list), x: last ? curve([[m - 0.75, 2.2], [m + 0.45, 1.83], [m + 0.8, 1.4]]) : () => 2.2, on: [m - 16, m + 8] });
+    if (wide) add('truck', { s: ahead(m, list.map(([u, g]) => [u, g + 1.6])), x: () => -2.2, on: [m - 16, m + 8] });
+    else add('truck', { dir: -1, bright: true, s: (r) => (t) => r.bikeS(m) + 5.8 + (m - t) * 20, x: () => -2.2, on: [m - 8, m + 4] });
+    at('speed', m, [[-4.4, c], [-1.6, c + 26], [0.6, c + 34]]);
+    at('x', m, [[-2.9, LANE], [-1.3, 0], [0.4, 0]]);
+    at('gust', m, [[-0.8, 0], [-0.45, 0.9], [-0.1, -0.7], [0.3, 0.8], [0.7, -0.4], [1.1, 0]]);
+    ride.straights.push([m - 3, m + 3]);
+    cue('truck-near', m - 2.6, { length: 3.6 });
+    if (!wide) cue('truck-pass', m - 2.4, { gain: -2 });
+    cue('horn-front', m - 1.9, { length: 1.3, gain: -4 });
+    cue('gust', m - 0.6, { gain: 3 });
+  };
+
   // ---------------------------------------------------------------- the start
   keys.speed.push([0, 0], [2.6, 0], [5, c * 0.5], [5.4, c * 0.52], [7.6, c * 0.85], [9.3, c]);
   keys.x.push([0, 2.7], [2.6, 2.7], [5.1, LANE]);
@@ -147,6 +171,94 @@ export function makeRide(plan) {
 
   // ---------------------------------------------------------------- middle events; each returns its length
   const events = {
+    // the rider lies down behind the meter; that follows from the speed, see ride.tuck
+    sprint(t0) {
+      const [more, stay] = [rr(30, 44), rr(2.2, 3.6)];
+      at('speed', t0, [[0.3, c], [2.6, c + more], [2.6 + stay, c + more + 2], [4.8 + stay, c]]);
+      at('x', t0, [[1.6, LANE], [2.8, 1.1], [2.4 + stay, 1.2], [4 + stay, LANE]]);
+      cue('gust', t0 + 1.8, { length: 1.6 + stay });
+      return 5.2 + stay;
+    },
+    // a display with our speed. In time: it turns green. Too late: red, and the camera flashes
+    'speed-check'(t0) {
+      const late = rnd() < 0.5;
+      const limit = Math.round((c * 0.76) / 10) * 10;
+      const p = t0 + 5.4;
+      ride.radars.push({ at: p, limit, late });
+      if (late) at('speed', t0, [[0.2, c], [1.6, c + 15], [3.9, c + 15], [5.4, Math.max(limit + 13, c - 2)], [6.5, limit], [7.4, limit + 2], [9, c]]);
+      else at('speed', t0, [[1.4, c], [3.6, limit - 4], [5.8, limit - 4], [7.6, c - 4], [8.8, c]]);
+      at('yaw', p, [[-2.5, 0], [-2, -0.13], [-1, -0.2], [-0.45, -0.3], [0, 0]]);
+      at('pitch', p, [[-2.5, -0.17], [-2, -0.04], [-0.5, 0.02], [0.1, -0.17]]);
+      at('zoom', p, [[-2.5, 1], [-1.7, 1.75], [-0.8, 1.6], [-0.1, 1]]);
+      if (late) {
+        for (let i = 0; i < 5; i++) cue('radar-red', p - 1.5 + i * 0.24);
+        cue('skid-short', p - 1.3, { gain: -7 });
+        ride.snap = p - 0.45;
+        cue('shutter', ride.snap);
+      } else cue('radar-green', p - 1.75);
+      return 9.2;
+    },
+    'truck-gap'(t0) {
+      const m = t0 + 4.7;
+      betweenTrucks(m, false);
+      at('x', m, [[1.2, 0], [2.9, LANE]]);
+      at('speed', m, [[2.4, c + 10], [4, c]]);
+      return 8.8;
+    },
+    // so fast that there is only a shape, a push of wind and the sound
+    'speed-bike'(t0) {
+      const n = pick([1, 1, 2, 3]);
+      for (let i = 0; i < n; i++) {
+        const m = t0 + 1.7 + i * rr(0.5, 0.8);
+        const v = rr(46, 56);
+        add('superbike', { flash: true, color: pick([0xd01818, 0x1450c8, 0x18a048, 0xf0f0f0, 0xf08010]), s: (r) => (t) => r.bikeS(m) + (t - m) * (v + c / 3.6), x: curve([[m, 0.45], [m + 0.9, -0.33]]), on: [m - 1.4, m + 3.4] });
+        cue('flyby', m, { speed: v, rate: rr(3, 3.5), gain: 9 });
+        at('gust', m, [[-0.06, 0], [0.07, 0.75], [0.22, -0.4], [0.42, 0]]);
+      }
+      at('yaw', t0, [[1.75, 0], [2, 0.1], [2.5, 0.06], [3, 0]]);
+      return 3.8 + (n - 1) * 0.6;
+    },
+    racers(t0) {
+      const n = pick([2, 3, 3, 4]);
+      const colors = [0xa81414, 0x0c4a2c, 0x1c4f9c, 0xe8e0c8, 0xe0a010, 0x4aa0c8];
+      // no random sort: Chrome and Node would call it differently, and sound and picture would not match
+      const first = Math.floor(rnd() * colors.length);
+      let u = 0;
+      for (let i = 0; i < n; i++) {
+        const t1 = t0 + u;
+        const color = colors[(first + i * 5) % colors.length];
+        add('racer', { color, number: 1 + Math.floor(rnd() * 98), design: Math.floor(rnd() * 3), dodge: true, s: ahead(t1, [[-3, -125], [0.4, -36], [2.6, -3], [3.5, 6], [4.9, 15], [6.8, 50], [10, 165]], 0.3, Math.min(2.2, 212 / c)), x: curve([[t1 + 4.2, -1.75], [t1 + 5.8, LANE - 0.3]]), on: [t1 - 3, t1 + 10] });
+        cue('flyby', t1 + 2.75, { speed: 11, rate: rr(1.55, 1.95), gain: -1 });
+        u += rr(1.1, 1.7);
+      }
+      at('yaw', t0, [[2, 0], [2.4, 0.18], [2.4 + u * 0.7, 0.15], [3.2 + u * 0.7, 0]]);
+      at('zoom', t0, [[2.6, 1], [3.3, 1.35], [3 + u * 0.8, 1.35], [4 + u * 0.8, 1]]);
+      return 5.2 + u;
+    },
+    // over a hill of earth beside the road
+    stunt(t0) {
+      const [high, long] = [rr(2.2, 3.3), rr(24, 29)];
+      const lip = t0 + 4.4;
+      const v = (c + 13) / 3.6;
+      const vy = ((2 * high) / long) * v;
+      const down = lip + (vy + Math.sqrt(vy * vy + 19.6 * high)) / 9.8;
+      const far = rr(13, 15);
+      ride.jump = { lip, high, long, down };
+      ride.trailTime = [t0, down + 3.2];
+      ride.straights.push([t0, down + 3]);
+      at('x', t0, [[0.6, LANE], [2.9, far], [down - t0 + 0.3, far], [down - t0 + 2.6, LANE]]);
+      at('speed', t0, [[0.6, c], [2, c - 4], [3, c + 6], [4.4, c + 13], [down - t0, c + 9], [down - t0 + 1.4, c - 4], [down - t0 + 3, c]]);
+      at('yaw', t0, [[0, 0], [0.4, -0.3], [1.2, -0.12], [1.9, 0]]);
+      at('pitch', lip, [[-0.6, -0.17], [-0.1, -0.1], [0.6, -0.3], [down - lip, -0.24], [down - lip + 0.6, -0.17]]);
+      for (const [a, b] of [[t0 + 1.3, lip], [down, down + 1.6]]) {
+        at('rough', a, [[0, 0], [0.4, 0.8], [b - a - 0.2, 0.8], [b - a, 0]]);
+        cue('bumps', a + 0.2, { length: b - a - 0.3, gain: -3 });
+        cue('stones', a + 0.1, { length: b - a, gain: -7 });
+      }
+      cue('gust', lip, { length: down - lip });
+      cue('thump', down);
+      return down - t0 + 3.3;
+    },
     oncoming(t0) {
       add('car', { dir: -1, s: oncoming(t0 + 3, 21), x: () => -2, on: [t0 - 6, t0 + 8] });
       cue('horn-pass', t0 + 1);
@@ -506,6 +618,82 @@ export function makeRide(plan) {
       cue('skid-short', hit - 0.45);
       return hit;
     },
+    // fall: through the gap, but the bars begin to shake and the bike goes down. squeeze: the gap closes
+    'between-trucks'(t0) {
+      const m = t0 + 5.6 + rr(0, 0.8);
+      const squeeze = twist === 'squeeze';
+      betweenTrucks(m, squeeze);
+      if (squeeze) {
+        const hit = m + 0.45;
+        at('x', m, [[0.45, 0.1]]);
+        at('panic', m, [[-0.3, 0], [0.1, 0.8], [0.45, 1]]);
+        cue('side-swipe', m - 0.25, { gain: 2 });
+        cue('skid-short', m - 0.1);
+        return hit;
+      }
+      const fall = m + 1.9;
+      const hit = fall + 1.25;
+      at('x', m, [[0.75, 0], [1.05, 0.3], [1.35, -0.25], [1.65, 0.4], [1.9, 0.2], [3.15, 2.6]]);
+      at('speed', m, [[1.3, c + 26], [1.9, c + 6], [3.15, c * 0.45]]);
+      at('panic', m, [[0.6, 0], [1, 0.9], [3.15, 1]]);
+      ride.tumble = { from: fall, to: hit };
+      cue('skid-short', m + 1.1, { gain: -2 });
+      cue('skid-long', fall - 0.1, { length: 1.3, gain: 1 });
+      cue('sparks', fall + 0.25, { length: 1 });
+      cue('thump', fall + 0.3);
+      ride.calm.push([m + 0.9, hit]);
+      ride.engineCut = fall;
+      return hit;
+    },
+    // off the road to race the train. cross: in front of it, too late. slip: the loose stones win.
+    // the hit itself is not shown: the picture is black and only the sound goes on
+    train(t0) {
+      const slip = twist === 'slip';
+      const hit = t0 + (slip ? 11.6 : 12.4) + rr(0, 0.6);
+      const beside = RAILS - 4.6;
+      ride.trailTime = [t0 + 1, hit + 3];
+      ride.railTime = t0;
+      const v = (c + 13) / 3.6;
+      const front = slip ? 6 : -1.4;
+      for (let i = 0; i < 8; i++) {
+        const kind = i ? 'wagon' : 'loco';
+        const back = i ? 17 + 0.9 + 8 + (i - 1) * 16.9 : 8.5;
+        const spec = { last: true, onRails: true, bright: true, color: 0, s: (r) => (t) => r.bikeS(hit) + front - back - (hit - t) * v, y: () => 0.34, on: [t0 - 9, hit + 1] };
+        spec.x = (t) => ride.rail.x(spec.s(t));
+        add(kind, spec);
+        // add() copies the values, and x needs the finished s of the copy
+        const real = actors.at(-1);
+        real.x = (t) => ride.rail.x(real.s(t));
+      }
+      at('speed', t0, [[2.2, c], [3.2, c * 0.92], [5.2, c + 6], [7.6, c + 32], [hit - t0 - 1.5, c + 36]]);
+      at('x', t0, [[2.2, LANE], [5, beside], [hit - t0 - 1.6, beside]]);
+      at('yaw', t0, [[0.4, 0], [0.9, -1.05], [2, -0.95], [2.6, -0.1], [4.6, 0], [5.8, 0], [6.3, -0.4], [7.6, -0.42], [8.2, 0]]);
+      at('rough', t0, [[2.9, 0], [3.6, 0.75], [hit - t0, 0.9]]);
+      cue('bumps', t0 + 3.4, { length: hit - t0 - 3.6, gain: -6 });
+      cue('train', t0 - 3, { length: hit - t0 + 7 });
+      cue('train-horn', t0 + 0.1, { length: 1.5, gain: -7 });
+      cue('train-horn', t0 + 5.9, { length: 1.1, gain: -3 });
+      cue('train-horn', hit - 1.5, { length: 1.5, gain: 2 });
+      ride.calm.push([hit - 1.4, hit]);
+      if (slip) {
+        ride.tumble = { from: hit - 1.15, to: hit };
+        at('x', hit, [[-1.6, beside + 0.3], [-1.35, beside - 0.2], [-1.1, beside + 0.3], [0, RAILS - 1.9], [0.3, RAILS - 1.2]]);
+        at('speed', hit, [[-1.1, c + 24], [0, c + 4]]);
+        at('yaw', hit, [[-1.7, 0], [-1, -0.3], [0, -0.45]]);
+        at('panic', hit, [[-1.9, 0], [-1.5, 1], [0, 1]]);
+        cue('skid-long', hit - 1.25, { length: 1.25 });
+        cue('stones', hit - 1.1, { length: 1.1, gain: 2 });
+        ride.engineCut = hit - 1.1;
+      } else {
+        at('x', hit, [[0, RAILS - 0.3]]);
+        at('speed', hit, [[-1, c + 26], [0, c * 0.86]]);
+        at('yaw', hit, [[-1.4, 0], [-1, -0.443], [0, -0.443]]);
+        at('pitch', hit, [[-1.4, -0.17], [-1, -0.185], [0, -0.185]]);
+        at('zoom', hit, [[-1.35, 1], [-0.8, 2.5], [0, 3]]);
+        cue('skid-short', hit - 0.5);
+      }
+      return hit;
+    },
     // the same truck as in the first ending, but this time there is just enough room
     safe(t0) {
       const last = 8.6;
@@ -561,6 +749,58 @@ export function makeRide(plan) {
   if (ride.tunnelTime) ride.tunnel = { from: ride.bikeS(ride.tunnelTime[0]), to: ride.bikeS(Math.min(ride.tunnelTime[1], hit)) + Math.max(0, ride.tunnelTime[1] - hit) * 20 };
   if (ride.sideRoadTime) ride.sideRoad = ride.bikeS(hit) + ride.sideRoadTime.offset;
   if (ride.bendTime) ride.bend = ride.bikeS(ride.bendTime);
+  /** How far the rider leans forward over the tank: 0 to 1, only when it is really fast. */
+  ride.tuck = (q) => soft(c + 9, c + 30, ride.speedKmh(q)) * (1 - ride.panic(q));
+  for (const r of ride.radars) {
+    r.s = ride.bikeS(r.at);
+    r.from = r.s - 75;
+  }
+  if (ride.railTime) {
+    const near = ride.bikeS(ride.railTime);
+    ride.rail = { from: Math.max(-250, near - 420), to: length + 600, x: (s) => RAILS + 30 * (1 - soft(near - 160, near + 75, s)) };
+  }
+  if (ride.trailTime) {
+    // the way beside the road: its place and height at every metre
+    const [a, b] = ride.trailTime;
+    const from = ride.bikeS(a);
+    const to = ride.bikeS(b);
+    const way = [];
+    let q = a;
+    for (let s = Math.floor(from); s <= Math.ceil(to); s++) {
+      while (q < b && ride.bikeS(q) < s) q += 1 / 240;
+      way.push(lane(Math.min(q, hit)));
+    }
+    const lip = ride.jump ? ride.bikeS(ride.jump.lip) : 0;
+    ride.trail = {
+      from, to,
+      x(s) {
+        const p = Math.max(0, Math.min(way.length - 1.001, s - Math.floor(from)));
+        const i = Math.floor(p);
+        return way[i] + (way[i + 1] - way[i]) * (p - i);
+      },
+      h(s) {
+        if (!ride.jump) return 0;
+        const u = (s - lip) / ride.jump.long + 1;
+        return u <= 0 ? 0 : u <= 1 ? ride.jump.high * u * u : ride.jump.high * (1 - soft(0, 3, s - lip));
+      },
+    };
+    if (ride.jump) ride.jump.vy = ((2 * ride.jump.high) / ride.jump.long) * (ride.speedKmh(ride.jump.lip) / 3.6);
+  }
+  /** In the air? */
+  const flying = (q) => !!ride.jump && q > ride.jump.lip && ride.jump.high + ride.jump.vy * (q - ride.jump.lip) - 4.9 * (q - ride.jump.lip) ** 2 > 0;
+  /** Height of the wheels above the road, off the road and in a jump. */
+  ride.lift = (q) => {
+    if (!ride.trail || q < ride.trailTime[0] || q > ride.trailTime[1]) return 0;
+    const low = Math.min(0, shoulder(lane(q)) + 0.015);
+    if (!ride.jump) return low;
+    const { lip, high, vy } = ride.jump;
+    const u = q - lip;
+    if (u <= 0) return low + ride.trail.h(ride.bikeS(q));
+    if (flying(q)) return low + high + vy * u - 4.9 * u * u;
+    const down = u - (vy + Math.sqrt(vy * vy + 19.6 * high)) / 9.8;
+    return low - 0.24 * Math.exp(-down * 5) * Math.sin(Math.min(Math.PI * 2, down * 11));
+  };
+  ride.flying = flying;
 
   // the road: bends and hills come from smoothly changing turn rates, so nothing ever kinks
   const FIRST = -320;
@@ -572,8 +812,9 @@ export function makeRide(plan) {
   const mix = (list, s) => list.reduce((sum, [l, p, a]) => sum + a * Math.sin(s / l + p), 0) / 1.6;
   const stretch = (from, to, s, soft = 60) => Math.min(1, Math.max(0, (s - from + soft) / soft)) * Math.min(1, Math.max(0, (to + soft - s) / soft));
   // endings that depend on what is hidden need a calmer road
-  const straight = { 'truck-car': 0.25, 'wrong-lane': 0.2, 'side-road': 0.15, 'dark-tunnel': 0.35, race: 0.35, safe: 0.3, 'truck-cross': 0.35, 'truck-side': 0.45, animal: 0.4, brake: 0.5, rocks: 0.45, 'off-hill': 0.2 }[plan.ending];
+  const straight = { 'truck-car': 0.25, 'wrong-lane': 0.2, 'side-road': 0.15, 'dark-tunnel': 0.35, race: 0.35, safe: 0.3, 'truck-cross': 0.35, 'truck-side': 0.45, animal: 0.4, brake: 0.5, rocks: 0.45, 'off-hill': 0.2, 'between-trucks': 0.2, train: 0.2 }[plan.ending];
   const s1 = ride.bikeS(t) - 20;
+  const straights = ride.straights.map((q) => q.map(ride.bikeS));
   const X = [0];
   const XS = [0];
   const Y = [0];
@@ -581,6 +822,7 @@ export function makeRide(plan) {
   for (let s = FIRST; s <= LAST; s++) {
     const calm = 1 - (1 - straight) * stretch(s1, length + 90, s);
     let turn = 0.0043 * place.curve * calm * mix(wx, s) * (wide ? 0.7 : 1);
+    for (const [a, b] of straights) turn *= 1 - 0.85 * stretch(a, b, s, 40);
     if (ride.bend !== null && s > ride.bend && s < ride.bend + 75) turn = -0.0125 * Math.min(1, (s - ride.bend) / 10) * Math.min(1, (ride.bend + 75 - s) / 15);
     const inside = ride.tunnel ? stretch(ride.tunnel.from - 20, ride.tunnel.to + 20, s, 30) : 0;
     const rise = 0.0021 * place.hill * calm * mix(wy, s) * (1 - 0.8 * inside);
@@ -602,6 +844,7 @@ export function makeRide(plan) {
   ride.limits = [FIRST + 20, LAST - 20];
   /** Small bumps, felt by the rider and used for the camera only. */
   ride.bump = (q) => {
+    if (flying(q)) return 0;
     const s = ride.bikeS(q);
     const small = Math.sin(s / 2.7) * 0.5 + Math.sin(s / 1.31 + 1) * 0.3 + Math.sin(s / 5.9 + 2) * 0.6;
     return small * (0.007 * place.rough + 0.032 * ride.rough(q)) * Math.min(1, ride.speedKmh(q) / 30);
@@ -642,7 +885,7 @@ export function makeRide(plan) {
   // a fast car goes around the slower ones in front of it
   for (const a of actors.filter((q) => q.dodge)) {
     const own = a.x;
-    const slow = actors.filter((b) => b !== a && b.dir > 0 && !b.side && !b.unlit && !b.crossing && !b.parked);
+    const slow = actors.filter((b) => b !== a && b.dir > 0 && b.kind !== 'racer' && !b.flash && !b.onRails && !b.side && !b.unlit && !b.crossing && !b.parked);
     a.x = (q) => {
       const out = Math.max(0, ...slow.map((b) => (q < b.on[0] ? 0 : Math.min(1, Math.max(0, (34 - Math.abs(b.s(q) - a.s(q))) / 18)))));
       return own(q) + (-1.75 - own(q)) * out * out * (3 - 2 * out);
@@ -668,7 +911,7 @@ export function problemsOf(ride) {
       const as = a.s(t);
       const v = (a.s(t + 0.01) - a.s(t - 0.01)) / 0.02;
       if (!a.side && !a.parked && !a.unlit && a.dir * v < -0.6) out.add(`${a.id} drives backwards at ${t.toFixed(0)} s`);
-      if (v > 62) out.add(`${a.id} is too fast at ${t.toFixed(0)} s`);
+      if (v > 62 && !a.flash) out.add(`${a.id} is too fast at ${t.toFixed(0)} s`);
       const [rear, front] = a.side ? [-HALF[a.kind], HALF[a.kind]] : LENGTH[a.kind].map((q) => q * a.dir).sort((m, n) => m - n);
       const half = a.side ? LENGTH[a.kind][1] : HALF[a.kind];
       const along = Math.max(as + rear - (s + 1.1), s - 1.1 - (as + front));
@@ -683,7 +926,7 @@ export function problemsOf(ride) {
         if (lengthwise > from - 1 && lengthwise < to + 1 && sideways < HALF[a.kind] + 0.4 && t < ride.hit - (a.last ? 0.2 : 0)) out.add(`${a.id} touches the bike at ${t.toFixed(1)} s, ${(ride.hit - t).toFixed(2)} s before the end`);
       } else if (along < 0 && side < (a.last ? 0 : 0.12) && t < ride.hit - (a.last ? 0.14 : 0)) out.add(`${a.id} touches the bike at ${t.toFixed(1)} s, ${(ride.hit - t).toFixed(2)} s before the end`);
       for (const b of live) {
-        if (b === a || b.kind === 'rock' || a.side || b.side || a.crossing || b.crossing || Math.abs(a.x(t) - b.x(t)) > 1.9) continue;
+        if (b === a || b.kind === 'rock' || a.onRails || b.onRails || a.side || b.side || a.crossing || b.crossing || Math.abs(a.x(t) - b.x(t)) > (a.flash || b.flash ? HALF[a.kind] + HALF[b.kind] + 0.1 : 1.9)) continue;
         const p = LENGTH[a.kind].map((q) => as + q * a.dir);
         const q = LENGTH[b.kind].map((w) => b.s(t) + w * b.dir);
         const near = Math.max(Math.min(...p) - Math.max(...q), Math.min(...q) - Math.max(...p));

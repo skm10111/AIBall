@@ -4,12 +4,13 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
 import { box, capsule, smax, smin, solid } from './shapes.js';
+import { loco, racer, superbike, wagon } from './special.js';
 
-const dark = () => mat(0x161616, 0.75);
-const glass = () => mat(0x0a0d11, 0.05, 0.3);
-const chrome = () => mat(0xd8d4cc, 0.18, 1);
+export const dark = () => mat(0x161616, 0.75);
+export const glass = () => mat(0x0a0d11, 0.05, 0.3);
+export const chrome = () => mat(0xd8d4cc, 0.18, 1);
 
-function wheel(parent, radius, width, x, y, z) {
+export function wheel(parent, radius, width, x, y, z) {
   mesh(parent, new THREE.CylinderGeometry(radius, radius, width, 36).rotateZ(Math.PI / 2), mat(0x141414, 0.92), x, y, z);
   mesh(parent, new THREE.CylinderGeometry(radius * 0.62, radius * 0.62, width + 0.012, 28).rotateZ(Math.PI / 2), mat(0x8f9194, 0.35, 0.85), x, y, z);
   mesh(parent, new THREE.CylinderGeometry(radius * 0.2, radius * 0.2, width + 0.03, 16).rotateZ(Math.PI / 2), mat(0x3a3a3a, 0.5, 0.7), x, y, z);
@@ -18,7 +19,7 @@ function wheel(parent, radius, width, x, y, z) {
     mesh(parent, new THREE.BoxGeometry(width + 0.018, radius * 0.16, radius * 0.24), mat(0x222222, 0.8), x, y + Math.sin(a) * radius * 0.42, z + Math.cos(a) * radius * 0.42).rotation.x = -a;
   }
 }
-function shadowUnder(parent, w, from, to) {
+export function shadowUnder(parent, w, from, to) {
   const t = canvas(128, 256, (g) => {
     g.filter = 'blur(14px)';
     g.fillStyle = '#000';
@@ -42,7 +43,7 @@ const plate = () =>
   });
 
 const shell = new Map();
-const cached = (key, make) => shell.get(key) ?? shell.set(key, make()).get(key);
+export const cached = (key, make) => shell.get(key) ?? shell.set(key, make()).get(key);
 
 function car(spec) {
   const g = new THREE.Group();
@@ -271,4 +272,4 @@ function rock(spec) {
   return g;
 }
 
-export const buildVehicle = (spec) => ({ car, van, truck, deer, rock })[spec.kind](spec);
+export const buildVehicle = (spec) => ({ car, van, truck, deer, rock, racer, superbike, loco, wagon })[spec.kind](spec);

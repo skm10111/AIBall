@@ -1,6 +1,6 @@
 // The shape of the ground for every kind of land. No drawing here.
 import { fbm, smooth } from './kit.js';
-import { WALL } from './story.js';
+import { WALL, shoulder } from './story.js';
 
 /** Returns land(x, s): height of the ground at the world position x, at distance s along the road. */
 export function makeLand(ride) {
@@ -47,6 +47,13 @@ export function makeLand(ride) {
     if (sideRoad !== null && side > 4) {
       const flat = Math.max(1 - smooth(6, 26, Math.abs(s - sideRoad)), (1 - smooth(9, 24, d)) * smooth(sideRoad - WALL.length - 60, sideRoad - WALL.length, s) * (1 - smooth(sideRoad + 60, sideRoad + 100, s)));
       y += (roadY(s) - 0.14 - y) * flat * (1 - smooth(70, 130, d));
+    }
+    // flat ground for the railway and the earth track; the hill of the jump belongs to the track
+    for (const [way, wide, high] of [[ride.rail, 4, 0], [ride.trail, 2.4, ride.jump?.high ?? 0]]) {
+      if (!way || side < 6 || s < way.from || s > way.to) continue;
+      const off = Math.abs(side - way.x(s));
+      const near = (1 - smooth(wide, wide + 5 + high, off)) * smooth(6, 7.6, side);
+      y += (roadY(s) + shoulder(side) + (way.h?.(s) ?? 0) - 0.05 - y) * near;
     }
     return y;
   };

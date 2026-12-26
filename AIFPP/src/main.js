@@ -7,7 +7,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { buildBike } from './bike.js';
 import { NOISE, V, reseed, smooth } from './kit.js';
 import { makeLook } from './look.js';
-import { FPS, LENGTH, makeRide, turnOf } from './story.js';
+import { FPS, HALF, LENGTH, makeRide, turnOf } from './story.js';
 import { buildVehicle } from './traffic.js';
 import { buildWeather } from './weather.js';
 import { LAMP_STEP, buildWorld } from './world.js';
@@ -81,22 +81,27 @@ function pose(t) {
   const drift = (T.bikeX(t + 0.05) - T.bikeX(t - 0.05)) / 0.1;
   const heading = -Math.atan(slope(T.roadX, s)) - Math.atan(drift / Math.max(6, v)) * 0.8;
   const pathHeading = -Math.atan((side(t + 0.05) - side(t - 0.05)) / Math.max(0.01, T.bikeS(t + 0.05) - T.bikeS(t - 0.05)));
-  const climb = Math.atan(slope(T.roadY, s, 2));
+  // off the road and in the air the bike follows its own way up and down
+  const lift = T.lift(t);
+  const up = v > 2 ? Math.atan((T.lift(t + 0.06) - T.lift(t - 0.06)) / (0.12 * v)) * 0.75 : 0;
+  const down = T.tumble ? smooth(T.tumble.from, T.tumble.from + 0.6, t) : 0;
+  const tuck = T.tuck(t) * (1 - down);
+  const climb = Math.atan(slope(T.roadY, s, 2)) + up;
   const brake = (T.speedKmh(t + 0.1) - T.speedKmh(t - 0.1)) / 3.6 / 0.2; // m/s²
   const running = smooth(0.35, 0.7, t);
   const buzz = running * (0.35 + v / 40) * (T.fade && t > T.fade[0] ? 0.8 : 1);
   const fall = T.fall(t);
   const air = T.drop ? smooth(T.drop.from, T.drop.from + 0.25, t) : 0;
-  return { s, v, x, lean: lean * (1 - air) + air * 0.32 * smooth(T.drop?.from ?? 0, T.hit, t), heading: air ? pathHeading : heading, climb: climb * (1 - air), fall, dive: Math.max(-0.05, Math.min(0.02, brake * 0.0045)), buzz, y: EYE + T.bump(t) * (1 - air) - fall + buzz * 0.007 * wobble(t, 1) - Math.abs(lean) * 0.12 };
+  return { s, v, x, tuck, down, lean: lean * (1 - air) + air * 0.32 * smooth(T.drop?.from ?? 0, T.hit, t), heading: air ? pathHeading : heading, climb: climb * (1 - air), fall, dive: Math.max(-0.05, Math.min(0.02, brake * 0.0045)), buzz, y: (EYE - 0.24 * tuck) * (1 - down) + 0.5 * down + lift + T.bump(t) * (1 - air) - fall + buzz * 0.007 * wobble(t, 1) - Math.abs(lean) * 0.12 };
 }
 function aim(camera, t) {
   const p = pose(t);
-  camera.zoom = T.zoom(t);
+  camera.zoom = T.zoom(t) * (1 - 0.1 * p.tuck);
   camera.updateProjectionMatrix();
   camera.position.set(T.roadX(p.s) + p.x, T.roadY(p.s) + p.y, -p.s);
   const gust = T.gust(t) + (plan.weather === 'wind' || plan.weather === 'storm' ? 0.22 * Math.sin(t * 0.9) * Math.sin(t * 2.3 + 1) : 0);
   const jolt = (T.bump(t + 0.03) - T.bump(t - 0.03)) * 0.7;
-  camera.rotation.set(T.headPitch(t) + p.climb + p.dive + jolt + p.buzz * 0.0022 * wobble(t, 5), p.heading + T.headYaw(t) + p.buzz * 0.0022 * wobble(t, 9), p.lean * 0.55 + gust * 0.05 + p.buzz * 0.0015 * wobble(t, 3));
+  camera.rotation.set(T.headPitch(t) + 0.05 * p.tuck + p.climb + p.dive + jolt + p.buzz * 0.0022 * wobble(t, 5), p.heading + T.headYaw(t) + p.buzz * 0.0022 * wobble(t, 9), p.lean * 0.55 - 1.15 * p.down + gust * 0.05 + p.buzz * 0.0015 * wobble(t, 3));
   camera.updateMatrixWorld();
   return p;
 }
@@ -112,6 +117,10 @@ function place(group, spec, t) {
   }
   if (spec.side) {
     group.rotation.set(spec.hop ? Math.cos((spec.hop - t) * 4.2 + 0.7) * 0.18 : 0, -Math.atan(slope(T.roadX, s)) + spec.turn, 0);
+    return;
+  }
+  if (spec.onRails) {
+    group.rotation.set(Math.atan(slope(T.roadY, s, 8)), -Math.atan(slope((q) => T.roadX(q) + T.rail.x(q), s, 6)), 0);
     return;
   }
   // the body leans out a little when it changes direction quickly
@@ -195,6 +204,7 @@ function draw(t) {
   cave.eye.value.copy(beam.position);
   cave.aim.value.copy(ahead);
   if (water) water.time.value = t;
+  world.offroad.update(t);
   weather.update(t, cam.position, V(0, 0, -1).applyEuler(cam.rotation), cam.position.clone().sub(before.position).divideScalar(SHUTTER), flash);
 
   let slot = 0;
@@ -211,7 +221,7 @@ function draw(t) {
       blur.uniforms.move.value[slot].copy(ghost.position).sub(group.position);
       const [back, front] = T.LENGTH[spec.kind];
       if (spec.kind === 'rock') blur.uniforms.reach.value[slot++].set(2.01, -2, 2);
-      else blur.uniforms.reach.value[slot++].set(spec.kind === 'truck' ? 1.55 : isSide && spec.kind === 'deer' ? 0.5 : 1.2, -front - 0.4, -back + 0.4);
+      else blur.uniforms.reach.value[slot++].set(spec.kind === 'truck' ? 1.55 : spec.onRails ? 1.8 : spec.kind === 'superbike' ? 0.6 : isSide && spec.kind === 'deer' ? 0.5 : HALF[spec.kind] + 0.22, -front - 0.4, -back + 0.4);
     }
     const s = spec.s(t);
     const shade = smooth(T.TUNNEL.from - 2, T.TUNNEL.from + 8, s) * (1 - smooth(T.TUNNEL.to - 8, T.TUNNEL.to + 2, s));
@@ -222,20 +232,20 @@ function draw(t) {
 
   // the bike
   const { group, needle, lights, lamp } = bike;
-  rider.zoom = T.zoom(t);
+  rider.zoom = T.zoom(t) * (1 - 0.1 * p.tuck);
   rider.updateProjectionMatrix();
-  rider.rotation.set(T.headPitch(t) - p.dive * 0.4, T.headYaw(t), 0);
-  group.rotation.z = -0.012 + p.lean * 0.45;
+  rider.rotation.set(T.headPitch(t) + 0.05 * p.tuck - p.dive * 0.4, T.headYaw(t), 0);
+  group.rotation.z = -0.012 + p.lean * 0.45 - 0.3 * p.down;
   group.rotation.x = p.dive * 0.8;
   const shake = p.buzz * 0.0012;
-  group.position.set(shake * wobble(t * 2.1, 2), shake * wobble(t * 2.7, 7), -0.1);
+  group.position.set(shake * wobble(t * 2.1, 2), shake * wobble(t * 2.7, 7) + 0.2 * p.tuck, -0.1 + 0.2 * p.tuck);
   const kick = Math.exp(-Math.max(0, t - 0.4) * 6) * (t > 0.4 ? 1 : 0);
   group.position.y += kick * 0.006 * Math.sin(t * 60);
   // the hands: brakes when the bike slows down hard, bars with every move to the side
   const slowing = -(T.speedKmh(t + 0.12) - T.speedKmh(t - 0.04)) / 3.6 / 0.16;
   const panic = T.panic(t);
   const drift = (T.bikeX(t + 0.12) - T.bikeX(t - 0.04)) / 0.16;
-  const swerve = p.v > 3 && !(T.drop && t > T.drop.from - 0.4) ? Math.max(-0.2, Math.min(0.2, -drift * 0.026)) : 0;
+  const swerve = p.v > 3 && !T.flying(t) && !(T.drop && t > T.drop.from - 0.4) ? Math.max(-0.2, Math.min(0.2, -drift * 0.026)) : 0;
   bike.handle(swerve + panic * (0.2 + 0.035 * wobble(t * 1.7, 4)), Math.max(panic, smooth(3, 7.5, slowing)), panic * wobble(t * 2.4, 6));
   needle.rotation.y = -bike.angleOf(T.speedKmh(t) + p.buzz * 0.5 * wobble(t, 11));
   const blink = T.blinks.some(([a, b]) => t > a && t < b) && t % 0.7 < 0.38;
@@ -264,7 +274,8 @@ function draw(t) {
     // light that comes back from the road
     bike.scene.environmentIntensity += 0.2;
   }
-  renderer.toneMappingExposure = look.exposure + deep * (look.night ? 0.2 : 0.5);
+  const snap = T.snap && t >= T.snap ? Math.exp(-(t - T.snap) * 14) * 2 : 0; // the flash of the speed camera
+  renderer.toneMappingExposure = (1 + snap) * look.exposure + deep * (look.night ? 0.2 : 0.5);
 
   // mirrors
   rear.position.copy(cam.position);

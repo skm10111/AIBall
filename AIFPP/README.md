@@ -37,11 +37,13 @@ Press **Add a song** on the page, or put an mp3 into `music/`. The included song
 
 Finished videos are listed in `data/history.json`. Only finished videos count, and songs do not count.
 
-- An ending comes back only after all the others were used: with 12 endings, after 12 videos. The gap grows by itself when endings are added.
+- An ending comes back only after all the others were used: with 14 endings, after 14 videos. The gap grows by itself when endings are added.
 - A place does not come back within 3 videos.
 - The same ending in the same place is avoided while other places are left for it.
 
 - Many endings have several versions (`twists` in `src/places.js`), for example: the first car misses you but a van stands on the shoulder, or you survive. They take turns.
+
+- The middle events are chosen by chance, in any order. One that was not shown for a long time has a better chance, and every ride gets at least one of the wild ones (`wild` in `src/places.js`): full speed lying on the tank, the speed display, between two trucks, the racing bike, the classic race cars, the jump.
 
 If you choose an ending or a place yourself, your choice wins.
 
@@ -49,12 +51,14 @@ If you choose an ending or a place yourself, your choice wins.
 
 | File | What it holds |
 | --- | --- |
-| `src/places.js` | The lists: 9 places, 12 endings, 9 middle events, and what fits together |
+| `src/places.js` | The lists: 9 places, 14 endings, 15 middle events, and what fits together |
 | `src/story.js` | Turns a plan into a ride: speed, lane, head, every vehicle, the road, the sound moments. Also finds mistakes in a ride |
 | `src/planner.js` | Chooses the next plan with the history |
 | `src/land.js`, `world.js`, `props.js` | Ground, road, tunnel, sky, and what stands beside the road |
 | `src/look.js`, `weather.js` | Colours and light; rain and snow |
 | `src/traffic.js`, `bike.js` | Cars, van, truck, deer, rocks; the bike and hands |
+| `src/special.js` | Classic race cars, racing bike, train |
+| `src/offroad.js` | Earth track and jump, railway, speed display |
 | `src/main.js` | Camera, light, motion blur |
 | `scripts/create.mjs` | One video from plan to file |
 | `scripts/sound.mjs` | Engine, wind, weather, events, hit and music |
@@ -63,3 +67,5 @@ If you choose an ending or a place yourself, your choice wins.
 | `scripts/server.mjs`, `public/index.html` | The page with the buttons, on this computer only |
 
 To add an ending: a line in `ENDINGS` in `places.js`, its scene under the same name in `endings` in `story.js`, then `npm run check`.
+
+In `story.js`, use only `rnd()` for chance, and never inside `sort()`: the sound is made in Node and the pictures in Chrome, and both must get the same ride.

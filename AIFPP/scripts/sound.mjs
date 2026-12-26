@@ -58,6 +58,8 @@ const CUES = {
   gust: { clip: 'wind-gusty', from: 6, length: 3, level: -18, in: 0.35, out: 1.4 },
   bumps: { clip: 'hit-3', bumps: true, level: -21 },
   'lamp-off': { clip: 'hit-3', from: 0, length: 0.14, level: -20, rate: 1.7, out: 0.1 },
+  sparks: { clip: 'sparks', from: 0.5, level: -19, in: 0.04, untilHit: true },
+  thump: { clip: 'hit-3', from: 0, length: 0.6, level: -15, rate: 0.7, out: 0.3 },
   'thunder-near': { clip: 'thunder-near', from: 0, length: 9, level: -15, in: 0.03, out: 4 },
   'thunder-roll': { clip: 'thunder-roll', from: 0, length: 10, level: -17, in: 0.1, out: 4 },
   'thunder-far': { clip: 'thunder-far', from: 0, length: 9, level: -19, in: 0.3, out: 4 },
@@ -109,6 +111,7 @@ export function makeSound(plan, out) {
   });
   const flying = ride.engineCut ?? 1e9;
   const rate = slow((t) => {
+    if (ride.flying(t)) return 1.45; // the wheel turns freely in a jump
     if (t > flying) return 1.18 + 0.2 * Math.min(1, (t - flying) / 0.4);
     const gear = t < 5.2 ? 0.55 : 0;
     return Math.max(0.68, 0.7 + (0.3 + gear) * Math.min(1.35, ride.speedKmh(t) / cruise) + 0.13 * pull(t));
@@ -170,8 +173,60 @@ export function makeSound(plan, out) {
       return at(b, from + u * SR * speed) * k * db((c.rise ?? 0) * u) * Math.min(1, u / fi, Math.max(0, length - u) / fo);
     });
   };
+  /** Something fast goes past: louder and higher while it comes, lower when it is gone. */
+  const flyby = (m, { speed, rate: note, gain: own = 0 }) => {
+    const motor = looper(clip('engine-3'), 0.4, 11, 0.5);
+    const air = looper(clip('wind-gusty', 'highpass=f=500'), 1, 8, 0.5);
+    const k = db(-7 + own);
+    const w = db(-13 + own - loudest(clip('wind-gusty', 'highpass=f=500')));
+    let q = m * 9000;
+    let n = 0;
+    add(fx, m - 2.2, Math.min(hit, m + 3), (t) => {
+      const d = speed * (t - m);
+      const r = Math.hypot(d, 2.2);
+      q += note / (1 + ((speed * d) / r / 343) * 1.6);
+      const near = 2.2 / r;
+      const ends = Math.min(1, (t - m + 2.2) / 0.4, (m + 3 - t) / 0.8);
+      return ends * (motor(q) * k * near ** 0.75 + air(n++) * w * near ** 1.6);
+    });
+  };
+  const tones = (o, from, length, list, level, soft = 0.01) => add(o, from, from + length, (t) => {
+    const u = t - from;
+    return level * Math.min(1, u / soft, (length - u) / soft) * list.reduce((sum, f) => sum + Math.sin(2 * Math.PI * f * u), 0);
+  });
+  /** The horn of the train: five notes, each with its overtones. It sinks a little at the end. */
+  const trainHorn = (t0, { length, gain: own = 0 }) => add(fx, t0, Math.min(hit, t0 + length), (t) => {
+    const u = t - t0;
+    const bend = u + 0.004 * Math.sin(u * 5);
+    let v = 0;
+    for (const f of [311, 370, 415, 494, 622]) for (const [h, a] of [[1, 1], [2, 0.7], [3, 0.45], [4, 0.25], [5, 0.12]]) v += a * Math.sin(2 * Math.PI * f * h * bend + h);
+    return v * 0.028 * db(own) * Math.min(1, u / 0.09, (length - u) / 0.12);
+  });
+  /** Rumble and the beat of the wheels. It goes on for a while when the picture is already black. */
+  const trainRun = (t0, { length }) => {
+    const deep = clip('truck', 'lowpass=f=420');
+    const rumble = looper(deep, 27, 5, 1);
+    const k = db(-15 - loudest(deep.subarray(27 * SR, 33 * SR)));
+    const loud = curve([[t0, 0], [t0 + 4, 0.16], [t0 + 7, 0.5], [hit, 1], [hit + 1.8, 0.8], [t0 + length, 0]]);
+    let n = 0;
+    add(fx, t0, t0 + length, (t) => rumble(n++) * k * loud(t));
+    const wheel = clip('hit-3', 'lowpass=f=1500');
+    const beat = db(-20 - loudest(wheel.subarray(0, 0.15 * SR)));
+    for (let u = t0 + 3; u < t0 + length - 0.3; u += 0.62) for (const d of [0, 0.095]) add(fx, u + d, u + d + 0.12, (t) => at(wheel, (t - u - d) * SR * 0.8) * beat * loud(u) * Math.min(1, (u + d + 0.12 - t) / 0.06));
+  };
+  const made = {
+    flyby,
+    'train-horn': trainHorn,
+    train: trainRun,
+    'radar-green': (t) => (tones(fx, t, 0.14, [1047], 0.13), tones(fx, t + 0.15, 0.28, [1568], 0.13, 0.03)),
+    'radar-red': (t) => tones(fx, t, 0.11, [620, 930], 0.1),
+    shutter: (t) => {
+      for (const d of [0, 0.075]) add(fx, t + d, t + d + 0.03, (q) => (rnd() - 0.5) * 0.5 * Math.exp(-(q - t - d) * 160));
+    },
+  };
   for (const { name, at: t0, ...extra } of ride.cues) {
-    if (name === 'fuel-beep') add(fx, t0, t0 + 0.24, (t) => (t - t0 < 0.09 || t - t0 > 0.13 ? 0.055 * Math.sin(2 * Math.PI * 1870 * t) * Math.min(1, (t - t0) / 0.006, Math.max(0, t0 + 0.24 - t) / 0.02) : 0));
+    if (made[name]) made[name](t0, extra);
+    else if (name === 'fuel-beep') add(fx, t0, t0 + 0.24, (t) => (t - t0 < 0.09 || t - t0 > 0.13 ? 0.055 * Math.sin(2 * Math.PI * 1870 * t) * Math.min(1, (t - t0) / 0.006, Math.max(0, t0 + 0.24 - t) / 0.02) : 0));
     else if (CUES[name].bumps) for (let u = 0; u < extra.length; u += 0.16 + 0.3 * rnd()) play(fx, name, t0 + u, { length: 0.3, gain: -7 * rnd() });
     else play(extra.echo ? echo : fx, name, t0, extra);
   }
@@ -196,7 +251,7 @@ export function makeSound(plan, out) {
 
   // --- the hit, then the dark: dying engine, a long far horn, the last piece, silence ---
   if (!ride.safe) {
-    const long = ['rocks', 'off-hill'].includes(plan.ending);
+    const long = ['rocks', 'off-hill', 'train'].includes(plan.ending);
     const b = clip(long ? 'hit-2' : 'hit-1');
     const k = long ? db(loudest(clip('hit-1')) + 5 - loudest(b)) : db(6);
     add(fx, hit, hit + (long ? 3 : 2), (t) => at(b, (t - hit) * SR) * k * Math.min(1, (hit + (long ? 3 : 2) - t) / 0.6));

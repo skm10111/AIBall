@@ -28,13 +28,22 @@ export const ENDINGS = {
   'off-hill': { name: 'Too fast, off the edge', twists: ['view', 'fast'], roads: ['two'], land: STEEP },
   race: { name: 'A race, and the other car cannot stop', twists: ['mirror'], roads: ['two'] },
   'truck-cross': { name: 'A truck crosses from the other side', twists: ['second', 'hit', 'survive'], roads: ['wide'] },
+  'between-trucks': { name: 'Between two trucks, and it goes wrong', twists: ['fall', 'squeeze'], roads: ['two', 'wide'] },
+  train: { name: 'A race against the train', twists: ['cross', 'slip'], roads: ['two', 'wide'], land: OPEN },
   safe: { name: 'A very close call, and home safely', twists: ['room'], roads: ['two'] },
 };
 
+// wild: every ride gets at least one of these. land: the event needs this kind of land.
 export const EVENTS = {
+  sprint: { name: 'You lean forward and go really fast', roads: ['two', 'wide'], wild: true },
+  'speed-check': { name: 'Speed display beside the road', roads: ['two', 'wide'], wild: true },
+  'truck-gap': { name: 'Between two trucks at full speed', roads: ['two', 'wide'], notWith: ['between-trucks'], wild: true },
+  'speed-bike': { name: 'A racing bike shoots past', roads: ['two', 'wide'], wild: true },
+  racers: { name: 'Classic race cars overtake you', roads: ['two', 'wide'], notWith: ['race'], wild: true },
+  stunt: { name: 'Off the road for a jump', roads: ['two', 'wide'], notWith: ['train'], land: OPEN, wild: true },
   oncoming: { name: 'Car passes with its horn', roads: ['two'] },
   overtake: { name: 'You overtake a slow vehicle', roads: ['two', 'wide'] },
-  tunnel: { name: 'Tunnel', roads: ['two'], notWith: ['dark-tunnel'] },
+  tunnel: { name: 'Tunnel', roads: ['two'], notWith: ['dark-tunnel', 'train'] },
   fuel: { name: 'Look at the fuel', roads: ['two', 'wide'], notWith: ['brake', 'dark-tunnel', 'truck-side'] },
   'near-miss': { name: 'Car in front brakes, you just stop', roads: ['two', 'wide'], notWith: ['brake'] },
   overtaken: { name: 'A fast car overtakes you', roads: ['two', 'wide'], notWith: ['race'] },

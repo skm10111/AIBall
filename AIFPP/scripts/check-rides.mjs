@@ -10,7 +10,7 @@ let n = 1;
 for (const pair of PAIRS) {
   const [ending, place] = pair.split('|');
   const road = PLACES[place].roads.find((r) => ENDINGS[ending].roads.includes(r));
-  const pool = possibleEvents(ending, road);
+  const pool = possibleEvents(ending, road, place);
   let ok = 0;
   for (let i = 0; i < 10; i++) {
     const events = [0, 1, 2].map((q) => pool[(n * 7 + i + q) % pool.length]);
