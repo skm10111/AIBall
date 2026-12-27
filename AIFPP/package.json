@@ -5,6 +5,7 @@
   "scripts": {
     "start": "node scripts/server.mjs",
     "create": "node scripts/create.mjs",
+    "hook": "node scripts/make-hook.mjs",
     "check": "node scripts/check-rides.mjs"
   },
   "dependencies": {

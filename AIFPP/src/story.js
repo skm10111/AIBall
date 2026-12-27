@@ -6,8 +6,8 @@ import { ENDINGS, PLACES } from './places.js';
 export const FPS = 30;
 export const LANE = 1.9;
 /** Rear and front of each vehicle, measured from its own origin. */
-export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], racer: [-2.1, 2.1], superbike: [-1, 1], loco: [-8.5, 8.5], wagon: [-8, 8] };
-export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, racer: 0.86, superbike: 0.35, loco: 1.5, wagon: 1.45 };
+export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], doe: [-0.9, 0.9], racer: [-2.1, 2.1], superbike: [-1, 1], loco: [-8.5, 8.5], wagon: [-8, 8] };
+export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, doe: 0.3, racer: 0.86, superbike: 0.35, loco: 1.5, wagon: 1.45 };
 /** Sideways place of the railway where the bike races the train. */
 const RAILS = 19.2;
 const soft = (a, b, x) => {
@@ -116,8 +116,26 @@ export function makeRide(plan) {
   const actors = [];
   const cues = [];
   const blinks = [];
-  const ride = { plan, place, wide, wet, actors, cues, blinks, tunnel: null, sideRoad: null, bend: null, lowFuel: 1e9, lightsOff: null, drop: null, calm: [], straights: [], radars: [], trail: null, rail: null, jump: null, tumble: null };
+  const ride = { plan, place, wide, wet, actors, cues, blinks, tunnel: null, sideRoad: null, bend: null, lowFuel: 1e9, lightsOff: null, drop: null, calm: [], straights: [], radars: [], trail: null, rail: null, jump: null, tumble: null, flicker: null, after: null };
   const pin = (t) => Object.entries(rest).forEach(([name, v]) => keys[name].push([t, v]));
+  // its own random numbers, so that the rest of the ride stays as it is
+  const mood = random(plan.seed ^ 0x51ed27);
+  const FRONT = { yaw: 0, pitch: -0.17, zoom: 1 };
+  /**
+   * The rider looks somewhere: one even movement, then the head stays still until the next one.
+   * Fast to check something, slow for the scenery. list: [when it begins, { yaw, pitch, zoom }, slow].
+   */
+  const head = (t0, list, now = FRONT) => {
+    const names = Object.keys(FRONT).filter((n) => list.some(([, to]) => n in to));
+    now = { ...FRONT, ...now };
+    for (const [u, to, slow] of list) {
+      const next = { ...FRONT, ...to };
+      const far = Math.max(Math.abs(next.yaw - now.yaw), Math.abs(next.pitch - now.pitch));
+      const time = (slow ? 1 + 0.5 * far : 0.28 + 0.27 * far) * (0.92 + 0.16 * mood());
+      for (const n of names) keys[n].push([t0 + u, now[n]], [t0 + u + time, next[n]]);
+      now = next;
+    }
+  };
   const at = (name, t0, list) => list.forEach(([u, v]) => keys[name].push([t0 + u, v]));
   const cue = (name, t, extra = {}) => cues.push({ name, at: t, ...extra });
   const blink = (from, to) => blinks.push([from, to]);
@@ -139,7 +157,7 @@ export function makeRide(plan) {
   const passMoves = (t0) => {
     at('x', t0, [[2.3, LANE], [3.8, -1.6], [5.4, -1.6], [6.9, LANE]]);
     at('speed', t0, [[2, c], [3.4, c + 17], [5.5, c + 19], [6.9, c + 6], [8, c]]);
-    at('yaw', t0, [[1.7, 0], [2.15, 0.36], [2.5, 0.36], [3, 0.03], [6, 0], [6.3, -0.12], [6.9, 0]]);
+    head(t0, [[1.7, { yaw: 0.36 }], [2.55, {}], [6, { yaw: -0.12 }], [6.6, {}]]);
     blink(t0 + 2, t0 + 3.9);
   };
 
@@ -159,11 +177,38 @@ export function makeRide(plan) {
     cue('gust', m - 0.6, { gain: 3 });
   };
 
+  /** A stone that comes down the slope and lands `gap` metres in front of the bike. */
+  const fall = (land, gap, x, size, last) =>
+    add('rock', {
+      last, size, color: 0x8d8272, spin: rr(3, 7),
+      s: (r) => () => r.bikeS(land) + gap,
+      x: (t) => x - Math.max(0, land - t) * 5.2 + Math.min(1.2, Math.max(0, t - land)) * (last ? 0 : 1.6),
+      y: (t) => {
+        const u = land - t;
+        if (u > 0) return size * 0.75 + 4.9 * u * u + 3.2 * u;
+        const b = Math.min(1, -u / 0.55);
+        return size * 0.75 + (last ? 0.3 : 0.9) * 4 * b * (1 - b);
+      },
+      on: [land - 1.5, land + 6],
+    });
+  /** The eyes leave the road for `len` seconds and are back at `back`. */
+  const lookAway = (back, len, kind, side = 1, then = 0) => {
+    const [yaw, pitch, zoom] = { fuel: [0, -0.42, 6.8], mirror: [-side * 0.443, -0.185, 3.1], view: [-side * 0.9, -0.07, 1.2] }[kind];
+    // the scenery needs more time, because the head turns slowly; back to the road is always fast
+    const a = back - len - (kind === 'view' ? 0.9 : 0);
+    const home = back - 0.31 - 0.29 * Math.max(Math.abs(yaw - then), Math.abs(pitch + 0.17));
+    head(0, [[a - 0.25, { yaw, pitch, zoom }, kind === 'view'], [home, { yaw: then }]]);
+    if (kind === 'fuel') {
+      ride.lowFuel = Math.min(ride.lowFuel, a - 0.35);
+      for (let i = 0; i < 3; i++) cue('fuel-beep', a - 0.35 + i * 0.7);
+    }
+  };
+
   // ---------------------------------------------------------------- the start
   keys.speed.push([0, 0], [2.6, 0], [5, c * 0.5], [5.4, c * 0.52], [7.6, c * 0.85], [9.3, c]);
   keys.x.push([0, 2.7], [2.6, 2.7], [5.1, LANE]);
   keys.yaw.push([0, 0]);
-  keys.pitch.push([0, -0.44], [1.2, -0.42], [2.1, -0.18], [8, -0.17]);
+  keys.pitch.push([0, -0.44], [1.2, -0.44], [2, -0.17], [8, -0.17]);
   keys.rough.push([0, 0]);
   keys.gust.push([0, 0]);
   keys.zoom.push([0, 1]);
@@ -187,9 +232,7 @@ export function makeRide(plan) {
       ride.radars.push({ at: p, limit, late });
       if (late) at('speed', t0, [[0.2, c], [1.6, c + 15], [3.9, c + 15], [5.4, Math.max(limit + 13, c - 2)], [6.5, limit], [7.4, limit + 2], [9, c]]);
       else at('speed', t0, [[1.4, c], [3.6, limit - 4], [5.8, limit - 4], [7.6, c - 4], [8.8, c]]);
-      at('yaw', p, [[-2.5, 0], [-2, -0.13], [-1, -0.2], [-0.45, -0.3], [0, 0]]);
-      at('pitch', p, [[-2.5, -0.17], [-2, -0.04], [-0.5, 0.02], [0.1, -0.17]]);
-      at('zoom', p, [[-2.5, 1], [-1.7, 1.75], [-0.8, 1.6], [-0.1, 1]]);
+      head(p, [[-2.4, { yaw: -0.2, pitch: -0.02, zoom: 1.6 }], [-0.45, {}]]);
       if (late) {
         for (let i = 0; i < 5; i++) cue('radar-red', p - 1.5 + i * 0.24);
         cue('skid-short', p - 1.3, { gain: -7 });
@@ -215,7 +258,7 @@ export function makeRide(plan) {
         cue('flyby', m, { speed: v, rate: rr(3, 3.5), gain: 9 });
         at('gust', m, [[-0.06, 0], [0.07, 0.75], [0.22, -0.4], [0.42, 0]]);
       }
-      at('yaw', t0, [[1.75, 0], [2, 0.1], [2.5, 0.06], [3, 0]]);
+      head(t0, [[1.7, { yaw: 0.1 }], [2.5, {}]]);
       return 3.8 + (n - 1) * 0.6;
     },
     racers(t0) {
@@ -231,8 +274,7 @@ export function makeRide(plan) {
         cue('flyby', t1 + 2.75, { speed: 11, rate: rr(1.55, 1.95), gain: -1 });
         u += rr(1.1, 1.7);
       }
-      at('yaw', t0, [[2, 0], [2.4, 0.18], [2.4 + u * 0.7, 0.15], [3.2 + u * 0.7, 0]]);
-      at('zoom', t0, [[2.6, 1], [3.3, 1.35], [3 + u * 0.8, 1.35], [4 + u * 0.8, 1]]);
+      head(t0, [[2.1, { yaw: 0.17, zoom: 1.35 }], [3 + u * 0.75, {}]]);
       return 5.2 + u;
     },
     // over a hill of earth beside the road
@@ -248,7 +290,7 @@ export function makeRide(plan) {
       ride.straights.push([t0, down + 3]);
       at('x', t0, [[0.6, LANE], [2.9, far], [down - t0 + 0.3, far], [down - t0 + 2.6, LANE]]);
       at('speed', t0, [[0.6, c], [2, c - 4], [3, c + 6], [4.4, c + 13], [down - t0, c + 9], [down - t0 + 1.4, c - 4], [down - t0 + 3, c]]);
-      at('yaw', t0, [[0, 0], [0.4, -0.3], [1.2, -0.12], [1.9, 0]]);
+      head(t0, [[0, { yaw: -0.3 }], [1, {}]]);
       at('pitch', lip, [[-0.6, -0.17], [-0.1, -0.1], [0.6, -0.3], [down - lip, -0.24], [down - lip + 0.6, -0.17]]);
       for (const [a, b] of [[t0 + 1.3, lip], [down, down + 1.6]]) {
         at('rough', a, [[0, 0], [0.4, 0.8], [b - a - 0.2, 0.8], [b - a, 0]]);
@@ -276,12 +318,111 @@ export function makeRide(plan) {
       add('car', { dir: -1, s: oncoming(t0 + 4.5, 20), x: () => -2, on: [t0 - 3, t0 + 9] });
       cue('beep', t0 + 3.2, { gain: -7, echo: true });
       cue('car-pass', t0 + 2, { gain: -6, echo: true });
+      // sometimes the lamps go out, as in the bad ending, and then they simply come back
+      if (rnd() < 0.5) {
+        ride.flicker = { from: t0 + 2.6, to: t0 + 3.5, back: t0 + 4.9 };
+        for (let i = 0; i < 4; i++) cue('lamp-off', t0 + 2.6 + i * 0.25, { gain: -7 + i * 1.3, echo: true });
+        cue('lamp-off', t0 + 4.9, { gain: -2, echo: true });
+        ride.calm.push([t0 + 2.6, t0 + 4.8]);
+      }
       return 8;
     },
-    fuel(t0) {
-      at('pitch', t0, [[0.4, -0.17], [0.9, -0.5], [1.8, -0.5], [2.3, -0.17]]);
-      ride.lowFuel = t0 + 0.4;
-      return 2.9;
+    // three versions: a short look; a long one, and nothing happens; a long one, and it was nearly too long
+    fuel(t0, kind = pick(['short', 'long', 'long', 'close'])) {
+      if (kind === 'short') {
+        head(t0, [[0.4, { pitch: -0.5 }], [1.8, {}]]);
+        ride.lowFuel = Math.min(ride.lowFuel, t0 + 0.4);
+        return 2.9;
+      }
+      lookAway(t0 + 3, 2.4, 'fuel');
+      if (kind === 'long') return 4;
+      add('car', { s: ahead(t0, [[-12, 330], [-5, 150], [0, 66], [3, 21], [4.1, 11.5], [5.2, 14], [7, 30], [11, 120]]), brake: [t0 + 1.8, t0 + 4.4], on: [t0 - 13, t0 + 12] });
+      at('speed', t0, [[3.05, c], [4.1, c * 0.68], [5.2, c * 0.7], [7.2, c]]);
+      at('x', t0, [[3.1, LANE], [4, 3], [5.2, 2.9], [6.6, LANE]]);
+      cue('skid-short', t0 + 3.15);
+      ride.calm.push([t0 + 3, t0 + 4.6]);
+      return 7.4;
+    },
+    // ------------- false alarms: they look like the bad endings, and then nothing happens
+    // a deer crosses far enough away, or it only stands there and looks
+    'deer-pass'(t0) {
+      const m = t0 + 3.4;
+      if (rnd() < 0.4) {
+        const side = pick([-1, 1]);
+        add('doe', { side: true, turn: (side * Math.PI) / 2, look: -1, s: (r) => () => r.bikeS(m) + 1, x: () => side * 6.4, on: [t0 - 6, m + 2] });
+        head(m, [[-1.9, { yaw: -side * 0.22 }], [-0.4, {}]]);
+        at('speed', m, [[-2.2, c], [-0.6, c * 0.82], [0.4, c * 0.84], [2, c]]);
+        return 5;
+      }
+      const gap = rr(13, 18);
+      add('deer', { side: true, turn: Math.PI / 2, s: (r) => () => r.bikeS(m) + gap, x: (t) => (m - 0.75 - t) * 8, hop: m, on: [m - 2.2, m + 1.6] });
+      cue('gallop', m - 1.5, { gain: -4 });
+      cue('skid-short', m - 1, { gain: -3 });
+      at('speed', m, [[-1.15, c], [0, c * 0.62], [0.6, c * 0.64], [2.6, c]]);
+      at('pitch', m, [[-1.1, -0.17], [-0.7, -0.27], [-0.2, -0.27], [0.2, -0.17]]);
+      ride.calm.push([m - 1, m + 0.6]);
+      return 6.2;
+    },
+    // small stones, and the big one does not come
+    'small-stones'(t0) {
+      const e = t0 + 1.2;
+      for (let i = 0; i < 6; i++) fall(e + rr(0.2, 1.9), rr(16, 34), rr(-3.4, 0.4), rr(0.1, 0.32));
+      at('speed', e, [[0.2, c], [1.7, c * 0.7], [2.6, c * 0.72], [4.6, c]]);
+      head(e, [[-0.5, { yaw: 0.24, pitch: 0.06 }], [0.65, {}]]);
+      at('x', e, [[0.9, LANE], [1.7, 3.1], [2.8, 3], [4, LANE]]);
+      cue('rockfall', e - 0.8, { length: 3, gain: -2 });
+      cue('stones', e + 0.3, { length: 2 });
+      ride.calm.push([e + 0.2, e + 2.2]);
+      return 6;
+    },
+    // beside the truck the eyes go somewhere else, it comes closer, and it stays in its lane after all
+    'truck-drift'(t0) {
+      const m = t0 + 7.6;
+      add('truck', { s: ahead(t0, [[-6, 175], [0, 58], [3, 17], [5, 6], [7, -1], [8.4, -6], [9.8, -13], [11.4, -24], [15, -60]]), x: curve([[m - 1, 2.1], [m, 1.35], [m + 0.5, 1.4], [m + 1.4, 2.15]]), on: [t0 - 14, t0 + 16] });
+      at('speed', t0, [[0, c], [3, c * 0.84], [4.4, c * 0.84], [6.2, c * 1.04], [8.4, c * 1.12], [10.6, c * 1.08], [12, c]]);
+      at('x', t0, [[3.6, LANE], [5.2, -1.55], [m - t0 - 0.3, -1.55], [m - t0 + 0.3, -2.15], [m - t0 + 1.2, -1.7], [10.2, -1.6], [11.8, LANE]]);
+      head(t0, [[3, { yaw: 0.36 }], [3.85, {}]]);
+      if (rnd() < 0.6) lookAway(m, 1.7, pick(['fuel', 'mirror']), -1);
+      blink(t0 + 3.2, t0 + 5.3);
+      cue('truck-near', t0 + 2.6, { length: 8, gain: -2 });
+      cue('beep', m + 0.1, { gain: 1 });
+      cue('gust', m - 0.3);
+      return 12.2;
+    },
+    // headlights fill the mirror, and at the last moment the car goes around us
+    tailgate(t0) {
+      add('car', { bright: true, dodge: true, s: ahead(t0, [[-4, -110], [0, -34], [2, -11], [3.4, -5.6], [4.5, -5.6], [5.5, -1], [6.6, 8], [8.4, 40], [12, 170]], 0.3, 1.9), x: curve([[t0 + 4.2, LANE], [t0 + 5, -1.75], [t0 + 7, -1.75], [t0 + 8.2, LANE]]), on: [t0 - 4, t0 + 12] });
+      lookAway(t0 + 4.3, 2.5, 'mirror');
+      head(t0, [[5, { yaw: 0.16 }], [6.3, {}]]);
+      cue('car-fast', t0 + 1.4, { gain: -1 });
+      cue('beep', t0 + 2.6, { gain: 1 });
+      cue('skid-short', t0 + 4, { gain: -5 });
+      return 8;
+    },
+    // a car overtakes an oncoming truck, in our lane, and gets back in time
+    'head-on'(t0) {
+      const m = t0 + 5.6;
+      add('car', { dir: -1, bright: true, s: oncoming(m, 26), x: curve([[m - 5, -2], [m - 3.9, 1.5], [m - 1.75, 1.5], [m - 0.8, -2]]), on: [t0 - 3, m + 3] });
+      add('truck', { dir: -1, bright: true, s: oncoming(m + 1.25, 20), x: () => -2.15, on: [t0 - 3, m + 5] });
+      at('x', m, [[-2.1, LANE], [-1, 3.2], [0.2, 3.1], [1.8, LANE]]);
+      at('speed', m, [[-2.1, c], [-0.6, c * 0.74], [0.4, c * 0.76], [2.6, c]]);
+      cue('horn-pass', m - 1.9, { gain: 2 });
+      cue('skid-short', m - 1.6, { gain: -4 });
+      cue('truck-pass', m - 1.4, { gain: -3 });
+      cue('gust', m + 0.8);
+      ride.calm.push([m - 1.8, m + 0.4]);
+      return 9;
+    },
+    // the bars begin to shake at full speed, and the rider catches the bike
+    wobble(t0) {
+      at('speed', t0, [[0.3, c], [2.4, c + 28], [3.2, c + 28], [5, c * 0.86], [6.8, c]]);
+      at('x', t0, [[2.5, LANE], [2.8, 2.2], [3.15, 1.5], [3.5, 2.25], [3.85, 1.6], [4.3, 2], [5.4, LANE]]);
+      at('panic', t0, [[2.3, 0], [2.8, 0.9], [3.8, 0.8], [4.9, 0]]);
+      cue('gust', t0 + 1.6);
+      cue('skid-short', t0 + 2.9, { gain: -3 });
+      cue('skid-short', t0 + 3.6, { gain: -6 });
+      ride.calm.push([t0 + 2.6, t0 + 4.6]);
+      return 7;
     },
     'near-miss'(t0) {
       const t1 = t0 + 3.2;
@@ -300,8 +441,8 @@ export function makeRide(plan) {
       });
       at('speed', t1, [[0.3, c], [2.1, 13], [3.8, 13], [5.4, c * 0.52], [5.7, c * 0.53], [7.8, c * 0.86], [9.2, c]]);
       at('x', t1, [[0.4, LANE], [1.4, 1.5], [3.8, 1.35], [5.8, LANE]]);
-      at('pitch', t1, [[0.4, -0.17], [1, -0.3], [2, -0.2], [2.8, -0.17]]);
-      at('yaw', t1, [[3.9, 0], [4.5, -0.2], [5.4, 0]]);
+      at('pitch', t1, [[0.4, -0.17], [0.9, -0.28], [1.9, -0.28], [2.4, -0.17]]);
+      head(t1, [[3.9, { yaw: -0.2 }], [5, {}]]);
       cue('skid-short', t1 + 0.4);
       cue('beep', t1 + 1.8, { gain: -4 });
       ride.calm.push([t1 + 0.4, t1 + 4.4]);
@@ -309,7 +450,7 @@ export function makeRide(plan) {
     },
     overtaken(t0) {
       add('car', { s: ahead(t0, [[-3, -120], [0.4, -34], [2.6, -3], [3.6, 10], [6, 68], [10, 210]], 0.3, 2), dodge: true, x: curve([[t0 + 4, -1.75], [t0 + 5.4, LANE]]), on: [t0 - 3, t0 + 10] });
-      at('yaw', t0, [[2, 0], [2.4, 0.16], [2.9, 0.12], [3.5, 0]]);
+      head(t0, [[2, { yaw: 0.15 }], [3, {}]]);
       cue('beep', t0 + 0.9, { gain: -6 });
       cue('car-pass', t0 - 0.1, { gain: -3 });
       return 5.6;
@@ -323,15 +464,13 @@ export function makeRide(plan) {
     },
     view(t0) {
       const side = ['cliff', 'coast'].includes(place.land) || rnd() < 0.5 ? 1 : -1;
-      at('yaw', t0, [[0.3, 0], [0.9, -side * 0.85], [2.4, -side * 0.95], [3, 0]]);
-      at('pitch', t0, [[0.3, -0.17], [0.9, -0.05], [2.4, -0.04], [3, -0.17]]);
-      at('zoom', t0, [[0.3, 1], [1.2, 1.15], [2.3, 1.18], [3, 1]]);
-      return 3.4;
+      head(t0, [[0.2, { yaw: -side * 0.9, pitch: -0.05, zoom: 1.15 }, true], [2.9, {}, true]]);
+      return 4.7;
     },
     bumpy(t0) {
       at('rough', t0, [[0.6, 0], [1.1, 1], [3.7, 1], [4.3, 0]]);
       at('speed', t0, [[0.4, c], [1.5, c - 13], [3.6, c - 13], [4.6, c]]);
-      at('pitch', t0, [[0.6, -0.17], [1.2, -0.26], [3.4, -0.24], [4.2, -0.17]]);
+      at('pitch', t0, [[0.6, -0.17], [1.2, -0.25], [3.4, -0.25], [4.2, -0.17]]);
       cue('bumps', t0 + 0.8, { length: 3.2 });
       return 4.8;
     },
@@ -340,23 +479,11 @@ export function makeRide(plan) {
   // ---------------------------------------------------------------- endings; each returns the second of the hit
   // Every ending has its own surprise. `twist` is the version of it that this video shows.
   const twist = plan.twist ?? ENDINGS[plan.ending].twists[0];
-  /** The eyes leave the road for `len` seconds and are back at `back`. */
-  const lookAway = (back, len, kind, side = 1, then = 0) => {
-    const [yaw, pitch, zoom] = { fuel: [0, -0.42, 6.5], mirror: [-side * 0.443, -0.185, 3], view: [-side * 0.9, -0.07, 1.2] }[kind];
-    const a = back - len;
-    at('yaw', a, [[-0.25, 0], [0.2, yaw], [len - 0.24, yaw], [len, then]]);
-    at('pitch', a, [[-0.25, -0.17], [0.2, pitch], [len - 0.24, pitch], [len, -0.17]]);
-    at('zoom', a, [[-0.1, 1], [0.5, zoom], [len - 0.26, zoom * 1.06], [len, 1]]);
-    if (kind === 'fuel') {
-      ride.lowFuel = Math.min(ride.lowFuel, a - 0.35);
-      for (let i = 0; i < 3; i++) cue('fuel-beep', a - 0.35 + i * 0.7);
-    }
-  };
   /** The danger is over: back into the lane, calm down, ride on, and the picture fades. */
   const rideOn = (m) => {
     at('speed', m, [[0.5, c * 0.6], [2.2, c * 0.62], [5, c * 0.85], [8, c * 0.85]]);
     at('x', m, [[2.4, LANE], [8, LANE]]);
-    at('yaw', m, [[0.5, 0], [1, 0.12], [1.7, 0.12], [2.2, 0]]);
+    head(m, [[0.5, { yaw: 0.12 }], [1.7, {}]]);
     ride.calm.push([m - 0.6, m + 2]);
     ride.survived = true;
     ride.fade = [m + 5.6, m + 7.4];
@@ -367,11 +494,24 @@ export function makeRide(plan) {
     add('truck', { s: ahead(t0, [[-7, 200], [0, 76], [3, 27], [5, 8.8], [7, 4.9], [last, 4.3], [last + 1.3, 3.3], [last + 6, 3.3]]), x: () => 2.1, on: [t0 - 15, t0 + 40] });
     at('speed', t0, [[0, c], [3, c * 0.93], [5.4, c * 0.72], [last, c * 0.71]]);
     at('x', t0, [[2, LANE], [4, 2.15], [last + 0.15, 2.2]]);
-    at('yaw', t0, [[5.6, 0], [6, -0.2], [6.5, -0.2], [7, 0]]);
+    head(t0, [[5.6, { yaw: -0.2 }], [6.6, {}]]);
     cue('truck-near', t0 + 2.4, { length: last - 0.4 });
     cue('beep', t0 + last - 1.9, { gain: -2 });
   };
+  /** Nothing happened. We just go on, and the picture fades. */
+  const goOn = (m) => {
+    at('speed', m, [[0.2, c], [2.4, c * 0.88], [5, c * 0.84]]);
+    at('x', m, [[0.2, LANE], [5, LANE]]);
+    ride.survived = true;
+    ride.fade = [m + 2.8, m + 4.6];
+    return m + 4.6;
+  };
   const endings = {
+    // everything looks like the start of a bad ending
+    quiet(t0) {
+      if (twist === 'fuel') return goOn(t0 + 0.8 + events.fuel(t0 + 0.8, rnd() < 0.6 ? 'long' : 'close'));
+      return goOn(t0 + events[{ mirror: 'tailgate', truck: 'truck-drift', wobble: 'wobble' }[twist]](t0));
+    },
     // the truck hides the car until the bike pulls out; the rider still tries to get back in
     'truck-car'(t0) {
       const last = 8.6 + rr(0, 0.8);
@@ -379,7 +519,7 @@ export function makeRide(plan) {
       behindTruck(t0, last);
       at('speed', t0, [[last + 0.85, c * 0.96], [last + 1.3, c * 0.78]]);
       at('x', t0, [[last + 1, -0.75], [last + 1.3, -0.45]]);
-      at('yaw', t0, [[last - 0.4, 0], [last + 0.1, 0.16], [last + 0.6, 0.16], [last + 0.85, 0.02], [last + 1.3, 0]]);
+      head(t0, [[last - 0.4, { yaw: 0.16 }], [last + 0.55, {}]]);
       blink(t0 + last - 0.8, hit);
       add('car', { last: true, shock: true, dir: -1, bright: true, s: (r) => (t) => r.bikeS(hit) + 4.1 + (hit - t) * 23, x: () => -1.15, on: [hit - 2.5, hit + 1] });
       cue('horn-front', hit - 0.62);
@@ -390,11 +530,12 @@ export function makeRide(plan) {
       const hit = t0 + 7.6 + rr(0, 0.8);
       const t1 = hit - 2.05;
       const slow = curve([[t1, c / 3.6], [t1 + 1.5, 1.5], [t1 + 2, 0.6]]);
-      lookAway(hit - 0.3, 2.35, 'fuel');
-      at('speed', hit, [[-0.28, c], [0, c * 0.84]]);
-      at('x', hit, [[-0.25, LANE], [0, 1.6]]);
+      const saved = twist === 'survive';
+      lookAway(hit - (saved ? 0.95 : 0.3), 2.35, 'fuel');
+      at('speed', hit, saved ? [[-0.9, c], [0, c * 0.7]] : [[-0.28, c], [0, c * 0.84]]);
+      at('x', hit, saved ? [[-0.85, LANE], [-0.2, -0.95], [0.5, -1.05]] : [[-0.25, LANE], [0, 1.6]]);
       add('car', {
-        last: true,
+        last: !saved,
         s: (r) => {
           const go = travel(slow, t1, t1 + 4);
           const s1 = r.bikeS(hit) + 3.75 - go(hit);
@@ -403,9 +544,10 @@ export function makeRide(plan) {
           return approach(r, (t) => (t <= t1 ? r.bikeS(t) + before(t) : s1 + go(t)), t1);
         },
         brake: [t1, t1 + 9],
-        on: [t0 - 14, hit + 1],
+        on: [t0 - 14, hit + (saved ? 4 : 1)],
       });
-      cue('skid-short', hit - 0.3);
+      cue('skid-short', hit - (saved ? 0.9 : 0.3));
+      if (saved) return rideOn(hit + 0.6);
       return hit;
     },
     // a car jumps out from behind an oncoming truck. hit: no room left. second: we get out of its way and
@@ -435,10 +577,11 @@ export function makeRide(plan) {
     // the truck is nearly behind us; the eyes are somewhere else for a moment, and it jerks across
     'truck-side'(t0) {
       const hit = t0 + 10.4;
+      if (twist === 'survive') return rideOn(t0 + events['truck-drift'](t0) - 0.4);
       add('truck', { last: true, s: ahead(t0, [[-6, 175], [0, 58], [3, 17], [5, 6], [7, 0.5], [8.4, -3.6], [10.4, -6.6], [12, -8]]), x: curve([[hit - 0.6, 2.1], [hit, 0.8], [hit + 0.3, -0.3]]), on: [t0 - 14, hit + 1] });
       at('speed', t0, [[0, c], [3, c * 0.8], [4.4, c * 0.8], [6.2, c * 1.02], [10.1, c], [10.4, c * 0.9]]);
       at('x', t0, [[3.6, LANE], [5.2, -1.55], [10, -1.55], [10.4, -2.15]]);
-      at('yaw', t0, [[3, 0], [3.4, 0.36], [3.8, 0.36], [4.3, 0.03], [6.5, 0]]);
+      head(t0, [[3, { yaw: 0.36 }], [3.85, {}]]);
       lookAway(hit - 0.33, 2.1, twist === 'fuel' ? 'fuel' : twist === 'mirror' ? 'mirror' : 'view', -1, -0.3);
       blink(t0 + 3.2, t0 + 5.3);
       cue('beep', t0 + 2.2, { gain: -2 });
@@ -454,7 +597,7 @@ export function makeRide(plan) {
       ride.lightsOff = { from: t0 + 5.2, to: t0 + 7 };
       add('truck', { last: true, unlit: true, s: (r) => () => r.bikeS(hit) + 1.7, x: () => 1.95, on: [t0 + 6.6, hit + 1] });
       at('speed', t0, [[6.2, c], [8.2, c * 0.85], [hit - t0 - 0.35, c * 0.88], [hit - t0, c * 0.7]]);
-      at('pitch', t0, [[5, -0.17], [5.6, 0.02], [6.5, 0], [7.2, -0.17]]);
+      at('pitch', t0, [[5, -0.17], [5.6, 0], [6.5, 0], [7.1, -0.17]]);
       lookAway(hit - 0.55, 1.7, 'fuel');
       cue('beep', t0 + 3, { gain: -8, echo: true });
       for (let i = 0; i < 6; i++) cue('lamp-off', t0 + 5.2 + i * 0.32, { gain: -7 + i * 1.3, echo: true });
@@ -499,33 +642,28 @@ export function makeRide(plan) {
     },
     // few: small stones, a lucky escape, and when all is quiet again the big one. sudden: no warning at all
     rocks(t0) {
-      const few = twist === 'few';
+      const few = twist !== 'sudden';
+      const saved = twist === 'survive';
       const hit = t0 + (few ? 10.6 : 6.4) + rr(0, 0.8);
-      const fall = (land, gap, x, size, last) =>
-        add('rock', {
-          last, size, color: 0x8d8272, spin: rr(3, 7),
-          s: (r) => () => r.bikeS(land) + gap,
-          x: (t) => x - Math.max(0, land - t) * 5.2 + Math.min(1.2, Math.max(0, t - land)) * (last ? 0 : 1.6),
-          y: (t) => {
-            const u = land - t;
-            if (u > 0) return size * 0.75 + 4.9 * u * u + 3.2 * u;
-            const b = Math.min(1, -u / 0.55);
-            return size * 0.75 + (last ? 0.3 : 0.9) * 4 * b * (1 - b);
-          },
-          on: [land - 1.5, land + 6],
-        });
       if (few) {
         const e = hit - 6.4;
         for (let i = 0; i < 7; i++) fall(e + rr(0.2, 1.9), rr(16, 34), rr(-3.4, 0.4), rr(0.12, 0.36));
         fall(e + 1.1, 17, -0.5, 0.6);
         at('speed', e, [[0.2, c], [1.7, c * 0.66], [2.6, c * 0.68], [5.2, c]]);
-        at('pitch', e, [[-0.5, -0.17], [0, 0.08], [0.6, 0.04], [1.1, -0.17]]);
-        at('yaw', e, [[-0.5, 0], [0, 0.26], [0.6, 0.2], [1.1, 0], [2.8, 0], [3.2, 0.34], [3.8, 0.34], [4.3, 0]]);
+        head(e, [[-0.5, { yaw: 0.24, pitch: 0.06 }], [0.65, {}], [2.8, { yaw: 0.34 }], [3.8, {}]]);
         at('x', e, [[0.9, LANE], [1.7, 3.1], [2.8, 3], [4, LANE]]);
         cue('rockfall', e - 0.8, { length: 3 });
         cue('stones', e + 0.3, { length: 2 });
         cue('skid-short', e + 0.7, { gain: -5 });
         ride.calm.push([e + 0.2, e + 2.4]);
+      }
+      if (saved) {
+        fall(hit - 0.5, 9, -0.6, 1.35, true);
+        at('speed', hit, [[-0.75, c], [0.2, c * 0.66]]);
+        at('x', hit, [[-0.75, LANE], [0, 3.4], [0.7, 3.4]]);
+        cue('skid-short', hit - 0.7);
+        cue('thump', hit - 0.5);
+        return rideOn(hit + 0.6);
       }
       fall(hit - 0.06, 2.3, 1.75, 1.35, true);
       at('speed', hit, [[-0.3, c], [0, c * 0.86]]);
@@ -552,9 +690,9 @@ export function makeRide(plan) {
       ride.bendTime = go;
       ride.drop = { from: go + u, to: hit };
       at('speed', go, speed);
-      if (view) lookAway(go + 0.1, 2, 'view', 1, 0.12);
-      else at('yaw', go, [[-0.3, 0], [0.1, 0.12]]);
-      at('yaw', go, [[0.6, 0.3], [u - 0.5, 0.26], [u, 0.02], [u + 1.35, 0]]);
+      if (view) lookAway(go + 0.1, 2, 'view', 1, 0.28);
+      else head(go, [[-0.3, { yaw: 0.28 }]]);
+      head(go, [[u - 0.45, {}]], { yaw: 0.28 });
       at('pitch', go, [[0.3, -0.17], [0.7, -0.26], [u - 0.4, -0.3], [u + 0.5, -0.42], [u + 1.35, -0.5]]);
       at('panic', go, [[0.15, 0], [0.4, 1], [u, 1], [u + 1.35, 0.7]]);
       cue('skid-long', go + 0.35, { length: Math.max(1, u - 0.45), gain: 3 });
@@ -580,9 +718,7 @@ export function makeRide(plan) {
       add('car', { dir: -1, bright: true, s: oncoming(meet, 21), x: () => -2, on: [meet - 7, meet + 3] });
       at('speed', t0, [[0, c], [3, c], [4.4, c + 12], [7.4, c + 26], [9.6, c + 22], [11.4, c * 0.92], [12.2, c * 0.88], [13.4, c * 0.72], [hit - t0, c * 0.7]]);
       at('x', t0, [[11, LANE], [12.1, -0.75], [12.4, -0.75], [13.2, LANE], [hit - t0 - 0.35, LANE + 0.1], [hit - t0, LANE - 0.15]]);
-      at('yaw', t0, [[2.6, 0], [3, 0.42], [3.9, 0.38], [4.4, 0.02], [5.6, 0], [5.9, 0.34], [6.4, 0.3], [6.9, 0], [10.6, 0], [11, 0.2], [11.6, 0.1], [12.2, 0], [14, 0], [14.4, -0.443], [hit - t0, -0.443]]);
-      at('pitch', t0, [[14, -0.17], [14.4, -0.185], [hit - t0, -0.185]]);
-      at('zoom', t0, [[14, 1], [14.6, 2.7], [hit - t0, 3.3]]);
+      head(t0, [[2.6, { yaw: 0.4 }], [4, {}], [5.6, { yaw: 0.32 }], [6.5, {}], [10.6, { yaw: 0.18 }], [11.7, {}], [14, { yaw: -0.443, pitch: -0.185, zoom: 3 }]]);
       cue('beep', t0 + 1.8, { gain: -4 });
       cue('car-fast', t0 + 0.2, { gain: -2 });
       cue('horn-pass', out + 0.25, { gain: 2 });
@@ -603,13 +739,13 @@ export function makeRide(plan) {
         add('truck', { last: true, crossing: true, dir: -1, bright: true, on: [t0 - 3, m + 1], s: (r) => (t) => r.bikeS(m) + 1.9 + (m - t) * 17, x: curve([[m - 2.3, -11.2], [m - 1.2, -6.4], [m - 0.4, -0.7], [m, 0.9]]), swing: curve([[m - 2.3, 0], [m - 1.1, 0.62], [m, 0.95]]) });
         at('speed', m, [[-1, c], [0, c * 0.62]]);
         at('x', m, [[-1.1, LANE], [-0.5, 3], [0, 3.3]]);
-        at('yaw', m, [[-1.9, 0], [-1.5, 0.14], [-0.6, 0.1], [0, 0]]);
+        head(m, [[-1.9, { yaw: 0.13 }], [-0.4, {}]]);
         return m;
       }
       add('truck', { crossing: true, dir: -1, bright: true, on: [t0 - 3, m + 3], s: (r) => (t) => r.bikeS(m) + 3 + Math.max(-1.2, m - t) * 15, x: curve([[m - 2.4, -11.2], [m - 1.3, -4.6], [m - 0.4, 2.6], [m, 5], [m + 1.2, 9]]), swing: curve([[m - 2.4, 0], [m - 1.2, 0.7], [m, 1]]) });
       at('speed', m, [[-1.4, c], [-0.2, c * 0.55], [0.7, c * 0.6]]);
       at('x', m, [[-1.3, LANE], [-0.2, -1.7], [0.6, -1.7]]);
-      at('yaw', m, [[-1.9, 0], [-1.5, 0.14], [-0.7, 0], [-0.2, -0.16], [0.3, -0.2], [0.75, 0]]);
+      head(m, [[-1.9, { yaw: 0.14 }], [-1.05, {}], [-0.55, { yaw: -0.19 }], [0.4, {}]]);
       if (twist === 'survive') return rideOn(m + 0.6);
       const hit = m + 1.3;
       at('x', m, [[0.85, -1.7], [1.3, -1.05]]);
@@ -667,7 +803,7 @@ export function makeRide(plan) {
       }
       at('speed', t0, [[2.2, c], [3.2, c * 0.92], [5.2, c + 6], [7.6, c + 32], [hit - t0 - 1.5, c + 36]]);
       at('x', t0, [[2.2, LANE], [5, beside], [hit - t0 - 1.6, beside]]);
-      at('yaw', t0, [[0.4, 0], [0.9, -1.05], [2, -0.95], [2.6, -0.1], [4.6, 0], [5.8, 0], [6.3, -0.4], [7.6, -0.42], [8.2, 0]]);
+      head(t0, [[0.4, { yaw: -1 }], [2, {}], [5.8, { yaw: -0.42 }], [7.6, {}]]);
       at('rough', t0, [[2.9, 0], [3.6, 0.75], [hit - t0, 0.9]]);
       cue('bumps', t0 + 3.4, { length: hit - t0 - 3.6, gain: -6 });
       cue('train', t0 - 3, { length: hit - t0 + 7 });
@@ -679,7 +815,7 @@ export function makeRide(plan) {
         ride.tumble = { from: hit - 1.15, to: hit };
         at('x', hit, [[-1.6, beside + 0.3], [-1.35, beside - 0.2], [-1.1, beside + 0.3], [0, RAILS - 1.9], [0.3, RAILS - 1.2]]);
         at('speed', hit, [[-1.1, c + 24], [0, c + 4]]);
-        at('yaw', hit, [[-1.7, 0], [-1, -0.3], [0, -0.45]]);
+        head(hit, [[-1.6, { yaw: -0.38 }]]);
         at('panic', hit, [[-1.9, 0], [-1.5, 1], [0, 1]]);
         cue('skid-long', hit - 1.25, { length: 1.25 });
         cue('stones', hit - 1.1, { length: 1.1, gain: 2 });
@@ -687,9 +823,7 @@ export function makeRide(plan) {
       } else {
         at('x', hit, [[0, RAILS - 0.3]]);
         at('speed', hit, [[-1, c + 26], [0, c * 0.86]]);
-        at('yaw', hit, [[-1.4, 0], [-1, -0.443], [0, -0.443]]);
-        at('pitch', hit, [[-1.4, -0.17], [-1, -0.185], [0, -0.185]]);
-        at('zoom', hit, [[-1.35, 1], [-0.8, 2.5], [0, 3]]);
+        head(hit, [[-1.4, { yaw: -0.443, pitch: -0.185, zoom: 2.8 }]]);
         cue('skid-short', hit - 0.5);
       }
       return hit;
@@ -704,7 +838,7 @@ export function makeRide(plan) {
       const v = c * 0.71;
       at('x', look, [[1, 0.1], [1.15, 0.1], [1.75, 2.35], [4.2, 2.1], [5.6, -1.55], [8.6, -1.6], [10.2, LANE]]);
       at('speed', look, [[1.1, v * 1.02], [2.6, v * 0.97], [4.4, v], [6.6, c * 1.12], [8.8, c * 1.14], [10.6, c * 0.95], [14.5, c * 0.72]]);
-      at('yaw', look, [[-0.4, 0], [0.1, 0.16], [0.8, 0.1], [1.2, 0], [3.3, 0], [3.8, 0.36], [4.2, 0.36], [4.8, 0], [9, 0], [9.4, -0.16], [10.2, 0]]);
+      head(look, [[-0.4, { yaw: 0.16 }], [0.7, {}], [3.3, { yaw: 0.36 }], [4.3, {}], [9, { yaw: -0.16 }], [9.8, {}]]);
       const truck = actors.find((a) => a.kind === 'truck' && a.on[0] === t0 - 15);
       truck.s = ahead(t0, [[-7, 200], [0, 76], [3, 27], [5, 8.8], [7, 4.9], [last, 4.3], [last + 1.3, 4], [last + 2.6, 5.2], [last + 4.2, 6], [last + 8.8, -16], [last + 13, -48]]);
       blink(look - 0.8, look + 1);
@@ -732,6 +866,16 @@ export function makeRide(plan) {
   ride.hit = hit;
   ride.endingAt = t;
   ride.end = hit + (ride.safe ? 2.2 : 6.4);
+  ride.shown = hit; // the pictures end here, then it is black
+  if (plan.ending === 'animal' && !ride.safe) {
+    // the rider lies on the road, opens the eyes, and the deer stands there and looks. Then it goes its way
+    const from = hit + 1.6;
+    ride.after = { from, to: from + 7.4 };
+    ride.shown = ride.after.to;
+    ride.end = ride.shown + 0.7;
+    add('doe', { side: true, turn: Math.PI / 2, look: from, s: (r) => () => r.downS + 2.9, x: (t) => 1.75 - 0.95 * Math.max(0, t - from - 3.7) ** 1.35, on: [hit + 0.4, ride.end] });
+    cue('steps', from + 3.9, { length: 3 });
+  }
 
   for (const name of Object.keys(keys)) keys[name] = keys[name].filter(([q]) => q <= hit + 1);
   ride.speedKmh = curve(keys.speed);
@@ -744,6 +888,7 @@ export function makeRide(plan) {
   ride.panic = curve(keys.panic);
   const go = travel((q) => ride.speedKmh(q) / 3.6, 0, ride.end + 1);
   ride.bikeS = (q) => go(Math.max(0, q));
+  ride.downS = ride.bikeS(hit) + 2.5;
   const length = ride.bikeS(ride.end);
   ride.length = length;
   if (ride.tunnelTime) ride.tunnel = { from: ride.bikeS(ride.tunnelTime[0]), to: ride.bikeS(Math.min(ride.tunnelTime[1], hit)) + Math.max(0, ride.tunnelTime[1] - hit) * 20 };
@@ -812,7 +957,7 @@ export function makeRide(plan) {
   const mix = (list, s) => list.reduce((sum, [l, p, a]) => sum + a * Math.sin(s / l + p), 0) / 1.6;
   const stretch = (from, to, s, soft = 60) => Math.min(1, Math.max(0, (s - from + soft) / soft)) * Math.min(1, Math.max(0, (to + soft - s) / soft));
   // endings that depend on what is hidden need a calmer road
-  const straight = { 'truck-car': 0.25, 'wrong-lane': 0.2, 'side-road': 0.15, 'dark-tunnel': 0.35, race: 0.35, safe: 0.3, 'truck-cross': 0.35, 'truck-side': 0.45, animal: 0.4, brake: 0.5, rocks: 0.45, 'off-hill': 0.2, 'between-trucks': 0.2, train: 0.2 }[plan.ending];
+  const straight = { 'truck-car': 0.25, 'wrong-lane': 0.2, 'side-road': 0.15, 'dark-tunnel': 0.35, race: 0.35, safe: 0.3, 'truck-cross': 0.35, 'truck-side': 0.45, animal: 0.4, brake: 0.5, rocks: 0.45, 'off-hill': 0.2, 'between-trucks': 0.2, train: 0.2, quiet: 0.35 }[plan.ending];
   const s1 = ride.bikeS(t) - 20;
   const straights = ride.straights.map((q) => q.map(ride.bikeS));
   const X = [0];

@@ -10,9 +10,17 @@ export function readHistory() {
   if (!Array.isArray(list)) throw new Error('data/history.json is not a list');
   return list;
 }
-export function addToHistory(entry) {
+const save = (list) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const next = `${file}.new`;
-  fs.writeFileSync(next, `${JSON.stringify([...readHistory(), entry], null, 2)}\n`);
+  fs.writeFileSync(next, `${JSON.stringify(list, null, 2)}\n`);
   fs.renameSync(next, file);
+};
+/** `instead` is the id of an older video that this one replaces. */
+export const addToHistory = (entry, instead) => save([...readHistory().filter((h) => h.id !== instead), entry]);
+export const removeFromHistory = (id) => save(readHistory().filter((h) => h.id !== id));
+/** The file of a finished video. Any other name in the list is refused, so that nothing else can be deleted. */
+export function videoFile(entry) {
+  if (!/^ride-[\d-]+\.mp4$/.test(entry.file)) throw new Error('This video has a strange file name.');
+  return path.resolve(path.dirname(file), '../output', entry.file);
 }

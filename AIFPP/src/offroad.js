@@ -2,8 +2,9 @@
 import * as THREE from 'three';
 import { NOISE, canvas, glow, mat, mesh, rr } from './kit.js';
 import { shoulder } from './story.js';
+import { withGround } from './surface.js';
 
-export function buildOffroad({ scene, ride, look, place, flat, steel, m4 }) {
+export function buildOffroad({ scan, scene, ride, look, place, flat, steel, m4 }) {
   const { roadX, roadY, trail, rail } = ride;
   /** A strip along a line beside the road. line(s) = sideways place, height(s, x) = above the road. */
   const ribbon = (line, height, profile, from, to, step, uvLength) => {
@@ -37,8 +38,9 @@ export function buildOffroad({ scene, ride, look, place, flat, steel, m4 }) {
     earth.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader.replace('void main() {', 'varying vec3 wp;varying vec2 tu;void main(){wp=position;tu=uv;');
       sh.fragmentShader = sh.fragmentShader.replace('void main() {', `${NOISE}varying vec3 wp;varying vec2 tu;void main(){`).replace('#include <color_fragment>', `#include <color_fragment>
-        float rut=smoothstep(.12,.0,abs(tu.x-.38))+smoothstep(.12,.0,abs(tu.x-.62));diffuseColor.rgb*=.7+.45*n(wp.xz*1.7)+.3*n(wp.xz*8.)-.22*rut;`);
+        float rut=smoothstep(.12,.0,abs(tu.x-.38))+smoothstep(.12,.0,abs(tu.x-.62));diffuseColor.rgb*=.7+.45*n(wp.xz*1.7)+.1*n(wp.xz*8.)-.22*rut+.1;`);
     };
+    withGround(earth, scan, { steepness: 0 });
     let from = trail.from;
     while (trail.x(from) < 4.4 && from < trail.to) from += 0.5;
     let to = trail.to;

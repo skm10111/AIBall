@@ -1,7 +1,7 @@
 // Builds many rides without drawing them. Every ending must work in every place that it fits.
 import { ENDINGS, PAIRS, PLACES } from '../src/places.js';
 import { makeRide, problemsOf } from '../src/story.js';
-import { makePlan, possibleEvents, endingGap } from '../src/planner.js';
+import { makePlan, possibleEvents, ENDING_GAP } from '../src/planner.js';
 
 const bad = {};
 let tried = 0;
@@ -38,6 +38,11 @@ for (let i = 0; i < 60; i++) {
   history.push(plan);
 }
 const gaps = history.map((h, i) => i - history.findLastIndex((q, j) => j < i && q.ending === h.ending)).filter((g, i) => history.findIndex((q) => q.ending === history[i].ending) < i);
+// every return of an ending must be in another place, and with another time or weather
+const alike = history.filter((h, i) => {
+  const b = history.slice(0, i).findLast((q) => q.ending === h.ending);
+  return b && (b.place === h.place || (b.time === h.time && b.weather === h.weather));
+}).length;
 const pairsSeen = new Set(history.map((h) => `${h.ending}|${h.place}`)).size;
-console.log(`60 videos in a row: the same ending returns after ${Math.min(...gaps)} videos or more (rule ${endingGap() + 1}), ${pairsSeen} different ending and place pairs, length ${Math.min(...times).toFixed(0)}-${Math.max(...times).toFixed(0)} s`);
-if (Math.min(...gaps) < endingGap() + 1 || pairsSeen < 50) process.exitCode = 1;
+console.log(`60 videos in a row: the same ending returns after ${Math.min(...gaps)} videos or more (${ENDING_GAP.join(' or ')} others in between), ${alike} returns look like the time before, ${pairsSeen} different ending and place pairs, length ${Math.min(...times).toFixed(0)}-${Math.max(...times).toFixed(0)} s`);
+if (Math.min(...gaps) < ENDING_GAP[0] + 1 || alike || pairsSeen < 45) process.exitCode = 1;

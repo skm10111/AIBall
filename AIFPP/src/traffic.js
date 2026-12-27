@@ -2,21 +2,32 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
+import { NOISE, V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
 import { box, capsule, smax, smin, solid } from './shapes.js';
+import { withScan } from './surface.js';
 import { loco, racer, superbike, wagon } from './special.js';
 
 export const dark = () => mat(0x161616, 0.75);
 export const glass = () => mat(0x0a0d11, 0.05, 0.3);
 export const chrome = () => mat(0xd8d4cc, 0.18, 1);
 
-export function wheel(parent, radius, width, x, y, z) {
+/** A wheel that main.js can turn. When it turns fast the holes melt into a ring, as in a real picture. */
+export function wheel(car, radius, width, wx, wy, wz) {
+  const parent = new THREE.Group();
+  parent.name = 'wheel';
+  parent.position.set(wx, wy, wz);
+  car.add(parent);
+  const [x, y, z] = [0, 0, 0];
+  const holes = new THREE.Group();
+  const ring = mesh(parent, new THREE.CylinderGeometry(radius * 0.55, radius * 0.55, width + 0.018, 28).rotateZ(Math.PI / 2), mat(0x66686a, 0.5, 0.6));
+  parent.add(holes);
+  parent.userData = { radius, holes, ring };
   mesh(parent, new THREE.CylinderGeometry(radius, radius, width, 36).rotateZ(Math.PI / 2), mat(0x141414, 0.92), x, y, z);
   mesh(parent, new THREE.CylinderGeometry(radius * 0.62, radius * 0.62, width + 0.012, 28).rotateZ(Math.PI / 2), mat(0x8f9194, 0.35, 0.85), x, y, z);
   mesh(parent, new THREE.CylinderGeometry(radius * 0.2, radius * 0.2, width + 0.03, 16).rotateZ(Math.PI / 2), mat(0x3a3a3a, 0.5, 0.7), x, y, z);
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * Math.PI * 2;
-    mesh(parent, new THREE.BoxGeometry(width + 0.018, radius * 0.16, radius * 0.24), mat(0x222222, 0.8), x, y + Math.sin(a) * radius * 0.42, z + Math.cos(a) * radius * 0.42).rotation.x = -a;
+    mesh(holes, new THREE.BoxGeometry(width + 0.018, radius * 0.16, radius * 0.24), mat(0x222222, 0.8), x, y + Math.sin(a) * radius * 0.42, z + Math.cos(a) * radius * 0.42).rotation.x = -a;
   }
 }
 export function shadowUnder(parent, w, from, to) {
@@ -178,7 +189,7 @@ function truck(spec) {
     }
   });
   const paint = mat(0x8f8a82, 0.95);
-  const side = mat(0xffffff, 0.85, 0, { map: sideMap });
+  const side = withScan(mat(0xffffff, 0.7, 0.1, { map: sideMap }), 'ribbed', { size: 2.7, grain: 0.45, bumps: 0.8 });
   const steel = mat(0x8d8d8c, 0.35, 0.9);
   const black = mat(0x1b1a19, 0.8);
   mesh(g, new THREE.BoxGeometry(2.5, 2.75, 8.6), [side, side, paint, paint, mat(0xffffff, 0.55, 0.1, { map: back }), paint], 0, 2.45, -4.3);
@@ -255,6 +266,76 @@ function deer() {
   for (const x of [-0.07, 0.07]) mesh(g, new THREE.SphereGeometry(0.018, 10, 8), mat(0x0a0806, 0.1), x, 1.7, -0.93);
   return g;
 }
+/** A deer that stands on its legs. It turns its head to us (from second spec.look), then walks away. */
+function doe(spec) {
+  const g = new THREE.Group();
+  const fur = mat(0x9a6c46, 0.9, 0, { vertexColors: true });
+  // short hair in strands, a pale belly and throat, a darker back
+  fur.onBeforeCompile = (s) => {
+    s.vertexShader = 'varying vec3 fp,fn;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nfp=position;fn=normal;');
+    s.fragmentShader = NOISE + 'varying vec3 fp,fn;\n' + s.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      vec3 fq=fp*vec3(150.,26.,34.);float hair=n(fq.xz+fq.y*.7)*.6+n(fq.yz*.8+9.)*.6;float fd=normalize(fn).y;
+      diffuseColor.rgb*=.62+.62*hair;diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.62,.52,.42)*(.7+.5*hair),smoothstep(-.35,-.85,fd)*.8);diffuseColor.rgb*=1.-.35*smoothstep(.6,1.,fd);`);
+  };
+  const body = cached('doe-body', () =>
+    solid((p) => {
+      const q = [Math.abs(p[0]) * 1.12, p[1], p[2]];
+      let d = capsule(q, [0, 1.03, -0.36], [0, 1.1, 0.12], 0.245, 0.18);
+      d = smin(d, capsule(q, [0, 1.1, 0.12], [0, 1.12, 0.45], 0.18, 0.2), 0.14);
+      d = smin(d, capsule(q, [0.09, 1.02, 0.42], [0.12, 0.8, 0.46], 0.15, 0.09), 0.1);
+      d = smin(d, capsule(q, [0.1, 1.02, -0.4], [0.12, 0.84, -0.42], 0.13, 0.08), 0.08);
+      d = smin(d, capsule(q, [0, 1.08, -0.45], [0, 1.24, -0.58], 0.18, 0.13), 0.14);
+      return smin(d, capsule(p, [0, 1.16, 0.62], [0, 1.02, 0.74], 0.05, 0.03), 0.05);
+    }, [-0.35, 0.7, -0.85], [0.35, 1.45, 0.9], 0.026, { ao: 0.1 }));
+  mesh(g, body, fur);
+  // neck and head turn around the shoulders
+  const neck = new THREE.Group();
+  neck.position.set(0, 1.18, -0.52);
+  neck.rotation.order = 'YXZ';
+  g.add(neck);
+  mesh(neck, cached('doe-neck', () => solid((p) => capsule(p, [0, -0.08, 0.05], [0, 0.42, -0.24], 0.16, 0.072), [-0.2, -0.3, -0.4], [0.2, 0.55, 0.25], 0.02, { ao: 0.08 })), fur);
+  const head = new THREE.Group();
+  head.position.set(0, 0.45, -0.25);
+  head.rotation.order = 'YXZ';
+  neck.add(head);
+  mesh(head, cached('doe-head', () =>
+    solid((p) => {
+      const q = [Math.abs(p[0]), p[1], p[2]];
+      let d = smin(capsule(p, [0, 0.03, 0.02], [0, 0, -0.1], 0.098, 0.07), capsule(p, [0, 0, -0.1], [0, -0.06, -0.25], 0.062, 0.044), 0.05);
+      d = smin(d, capsule(q, [0.09, 0.09, 0.05], [0.25, 0.16, 0.08], 0.05, 0.016), 0.03);
+      d = smin(d, capsule(q, [0.045, 0.11, 0.03], [0.14, 0.4, 0.12], 0.018, 0.013), 0.02);
+      d = smin(d, capsule(q, [0.14, 0.4, 0.12], [0.2, 0.62, -0.02], 0.013, 0.008), 0.02);
+      return smin(d, capsule(q, [0.1, 0.28, 0.08], [0.13, 0.42, -0.06], 0.011, 0.007), 0.02);
+    }, [-0.3, -0.18, -0.34], [0.3, 0.68, 0.22], 0.0105, { ao: 0.05 })), fur);
+  mesh(head, new THREE.SphereGeometry(0.028, 12, 10), mat(0x0d0a08, 0.35), 0, -0.055, -0.275);
+  for (const x of [-0.078, 0.078]) mesh(head, new THREE.SphereGeometry(0.03, 16, 12), mat(0x050403, 0.04, 0, { clearcoat: 1 }), x, 0.038, -0.062);
+  const leg = cached('doe-leg', () => solid((p) => {
+    let d = capsule(p, [0, 0, 0], [0, -0.42, 0.02], 0.085, 0.042);
+    d = smin(d, capsule(p, [0, -0.42, 0.02], [0, -0.92, 0], 0.036, 0.026), 0.03);
+    return smin(d, capsule(p, [0, -0.93, 0], [0, -0.97, -0.03], 0.036, 0.034), 0.02);
+  }, [-0.13, -1.02, -0.14], [0.13, 0.12, 0.14], 0.016, { ao: 0.05 }));
+  const legs = [[-0.12, -0.42, 0], [0.12, -0.42, Math.PI], [-0.12, 0.44, Math.PI], [0.12, 0.44, 0]].map(([x, z, phase]) => {
+    const hip = new THREE.Group();
+    hip.position.set(x, 1, z);
+    mesh(hip, leg, fur);
+    g.add(hip);
+    return { hip, phase };
+  });
+  g.userData.act = (t) => {
+    const u = t - spec.look;
+    // -1: it stands beside the road and follows us with its head
+    const go = spec.look < 0 ? 0 : Math.max(0, Math.min(1, (u - 3.6) / 0.7));
+    const see = 1 - go;
+    const tilt = Math.max(0, 1 - Math.abs(u - 2.3) / 0.7);
+    const turn = 0.75 * see * Math.sign(spec.turn);
+    // it bends down to have a better look
+    const bow = spec.look < 0 ? 0 : 0.8 * see * Math.max(0, Math.min(1, (u - 1.1) / 0.9));
+    neck.rotation.set(-bow + 0.1 * go * Math.sin(u * 5), turn, 0);
+    head.rotation.set(-0.12 * see - bow * 0.15 + 0.05 * Math.sin(t * 1.1), turn, 0.22 * tilt * see);
+    for (const { hip, phase } of legs) hip.rotation.x = 0.42 * go * Math.sin(u * 6.2 + phase);
+  };
+  return g;
+}
 function rock(spec) {
   const g = new THREE.Group();
   const shape = cached('rock', () => {
@@ -268,8 +349,8 @@ function rock(spec) {
     r.computeVertexNormals();
     return r;
   });
-  mesh(g, shape, mat(spec.color, 1)).scale.setScalar(spec.size);
+  mesh(g, shape, withScan(mat(spec.color, 1), 'rock', { size: 1.5, bumps: 1.3 })).scale.setScalar(spec.size);
   return g;
 }
 
-export const buildVehicle = (spec) => ({ car, van, truck, deer, rock, racer, superbike, loco, wagon })[spec.kind](spec);
+export const buildVehicle = (spec) => ({ car, van, truck, deer, doe, rock, racer, superbike, loco, wagon })[spec.kind](spec);

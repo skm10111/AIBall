@@ -7,13 +7,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chrome, encoderOf, ffmpeg, keepCool } from './computer.mjs';
+import { chrome, encoderOf, ffmpeg, keepCool, lengthOf } from './computer.mjs';
 import { FPS, makeRide } from '../src/story.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
 const plan = JSON.parse(fs.readFileSync(option('--plan'), 'utf8'));
-const { end: END, hit: HIT } = makeRide(plan);
+const { end: END, hit: HIT, shown: SHOWN } = makeRide(plan); // SHOWN: the last second with a picture
 const sound = option('--sound');
 const name = option('--name') ?? 'still';
 const stills = option('--at')?.split(',').map((q) => (q.startsWith('hit') ? HIT + Number(q.slice(3) || 0) - 0.034 : Number(q))) ?? null;
@@ -28,15 +28,17 @@ let count = 0;
 let failed = null;
 const file = option('--out');
 // --frames: only the first pictures, to try things out
-const total = Math.min(Math.round(HIT * FPS), Number(option('--frames') ?? 1e9));
-const seconds = option('--frames') ? total / FPS : END;
+const total = Math.min(Math.round(SHOWN * FPS), Number(option('--frames') ?? 1e9));
+// --title: a finished clip that is put in front of the ride
+const title = option('--title');
+const seconds = (option('--frames') ? total / FPS : END) + (title ? lengthOf(title) : 0);
 os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); // other programs go first
 const cooler = keepCool(option('--power') ?? 'cool');
 if (!stills) {
-  // pictures up to the hit, then black; the sound track runs over both
+  // pictures up to the hit (or until the eyes close), then black; the sound track runs over both
   const { name: maker, format, args } = encoderOf();
   console.log('video file made by:', maker);
-  encoder = spawn(ffmpeg, ['-v', 'error', '-y', '-filter_complex_threads', '1', '-threads', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', String(FPS), '-i', '-', '-i', sound, '-filter_complex', `[0:v]scale=out_color_matrix=bt709:out_range=tv,format=${format},tpad=stop_mode=add:stop_duration=${END - HIT}:color=black[v]`, '-map', '[v]', '-map', '1:a', '-t', String(seconds), ...args, '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', file], { stdio: ['pipe', 'inherit', 'inherit'] });
+  encoder = spawn(ffmpeg, ['-v', 'error', '-y', '-filter_complex_threads', '1', '-threads', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', String(FPS), '-i', '-', '-i', sound, ...(title ? ['-i', title] : []), '-filter_complex', `[0:v]scale=out_color_matrix=bt709:out_range=tv,format=${format},tpad=stop_mode=add:stop_duration=${END - SHOWN}:color=black,setsar=1[${title ? 'ride' : 'v'}]${title ? `;[2:v]fps=${FPS},format=${format},setsar=1[t];[2:a]aresample=48000,aformat=channel_layouts=mono[ta];[1:a]aresample=48000,aformat=channel_layouts=mono[ra];[t][ta][ride][ra]concat=n=2:v=1:a=1[v][a]` : ''}`, '-map', '[v]', '-map', title ? '[a]' : '1:a', '-t', String(seconds), ...args, '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', file], { stdio: ['pipe', 'inherit', 'inherit'] });
   encoder.stdin.on('error', (e) => (failed = e));
 }
 const server = http.createServer((req, res) => {
@@ -56,9 +58,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.url === '/plan.json') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(plan));
   const p = path.join(root, req.url === '/' ? 'src/index.html' : decodeURIComponent(req.url.split('?')[0]));
-  const allowed = [path.join(root, 'src'), path.join(root, 'node_modules')].some((d) => p.startsWith(d + path.sep));
+  const allowed = [path.join(root, 'src'), path.join(root, 'node_modules'), path.join(root, 'textures')].some((d) => p.startsWith(d + path.sep));
   if (!allowed || !fs.existsSync(p)) return res.writeHead(404).end();
-  res.writeHead(200, { 'Content-Type': p.endsWith('.js') ? 'text/javascript' : 'text/html' }).end(fs.readFileSync(p));
+  res.writeHead(200, { 'Content-Type': p.endsWith('.js') ? 'text/javascript' : p.endsWith('.jpg') ? 'image/jpeg' : p.endsWith('.hdr') ? 'application/octet-stream' : 'text/html' }).end(fs.readFileSync(p));
 });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const browser = spawn(chrome, ['--headless=new', '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--disable-background-timer-throttling', `--user-data-dir=${path.join(root, '.chrome', String(PORT))}`, `--remote-debugging-port=${DEBUG}`, '--window-size=700,1000', `http://127.0.0.1:${PORT}/`], { stdio: 'ignore' });
@@ -98,7 +100,7 @@ try {
   }
   console.log(`scene ready after ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   const t1 = Date.now();
-  if (stills) for (const t of stills) await js(`window.send(${t}, '${name}-${t.toFixed(2)}')`, true);
+  if (stills) for (const [i, t] of stills.entries()) await js(`window.send(${t}, '${name}-${name.startsWith('hook-') ? i : t.toFixed(2)}')`, true);
   else {
     await js(`window.record(${total}), 0`);
     let last = -1;

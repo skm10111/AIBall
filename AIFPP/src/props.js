@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NOISE, V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
 import { WALL } from './story.js';
+import { withScan } from './surface.js';
 
 const paint = (geometry, color) => {
   const g = geometry.index ? geometry.toNonIndexed() : geometry;
@@ -128,6 +129,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     },
   };
   const solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
+  const stoneMat = withScan(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), 'rock', { size: 1.6, bumps: 1.3, grain: look.snow > 0.6 ? 0.35 : 0.85 });
   const amount = { broad: 30, dense: 150, pine: steep ? 46 : 40, palm: 9, cactus: 12, few: 5 }[place.trees];
   const spread = (s0, count, near, reach, power = 1.4) => {
     const items = [];
@@ -144,7 +146,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     return items;
   };
   for (let s0 = -40; s0 < NEAR + 250; s0 += 80) {
-    stamp((one.stoneMade ??= one.stone()), solidMat, spread(s0, place.land === 'plain' ? 5 : 26, 7.6, 40, 1.8).map((q) => ({ ...q, k: rr(0.3, 1.5) * (Math.abs(q.d) > 14 ? 1.7 : 0.7) })));
+    stamp((one.stoneMade ??= one.stone()), stoneMat, spread(s0, place.land === 'plain' ? 5 : 26, 7.6, 40, 1.8).map((q) => ({ ...q, k: rr(0.3, 1.5) * (Math.abs(q.d) > 14 ? 1.7 : 0.7) })));
     if (['pine', 'palm', 'cactus'].includes(place.trees)) {
       const range = { pine: [11, 85, [0.8, 1.7]], palm: [8.8, 26, [0.75, 1.15]], cactus: [9, 70, [0.7, 1.7]] }[place.trees];
       one[`${place.trees}Made`] ??= one[place.trees]();
@@ -240,7 +242,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     // low stone blocks along the drop
     const blocks = [];
     for (const [a, b] of pieces(1, -40, NEAR + 100)) for (let s = a; s < b; s += 2.6) if (Math.sin(s * 0.013 + 1) > -0.72) blocks.push(s);
-    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 0.75, 1.5), mat(0xd6cdb8, 0.95), blocks.length);
+    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 0.75, 1.5), withScan(mat(0xc9c0ac, 0.95), 'concrete', { size: 1.3 }), blocks.length);
     blocks.forEach((s, i) => im.setMatrixAt(i, m4.makeRotationY(rr(-0.06, 0.06)).setPosition(roadX(s) + offset + 0.1, roadY(s) + 0.2, -s)));
     im.castShadow = im.receiveShadow = true;
     scene.add(im);

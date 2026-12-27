@@ -114,3 +114,10 @@ export function keepCool(mode) {
     },
   };
 }
+
+/** Length of a video file in seconds. */
+export function lengthOf(file) {
+  const m = /Duration: (\d+):(\d+):([\d.]+)/.exec(spawnSync(ffmpeg, ['-hide_banner', '-i', file], { encoding: 'utf8' }).stderr);
+  if (!m) throw new Error(`${file} is not a video.`);
+  return m[1] * 3600 + m[2] * 60 + Number(m[3]);
+}

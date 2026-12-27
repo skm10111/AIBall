@@ -1,15 +1,16 @@
 // Makes one new video: plan, sound, pictures, and then a line in the history.
 // node scripts/create.mjs                                   -> everything is chosen for you
 // node scripts/create.mjs --ending race --place alps --time sunset --weather rain --song 05-run-on-the-expressway.mp3
-// (--song none = no music, --power cool | normal | full = how hard the computer works)
+// node scripts/create.mjs --again ride-2026-12-26-09-57-27   -> the same ride again with today's program; it replaces the old video
+// (--title no = without the opening title, --song none = no music, --power cool | normal | full = how hard the computer works)
 import { fork } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ENDINGS, EVENTS, PLACES, TIMES, WEATHERS } from '../src/places.js';
-import { makePlan } from '../src/planner.js';
-import { POWER, checkComputer } from './computer.mjs';
-import { addToHistory, readHistory } from './history.mjs';
+import { makePlan, remakePlan } from '../src/planner.js';
+import { POWER, checkComputer, lengthOf } from './computer.mjs';
+import { addToHistory, readHistory, videoFile } from './history.mjs';
 import { makeSound, songs } from './sound.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,7 +28,10 @@ const power = option('power') ?? computer.advice;
 if (!Object.hasOwn(POWER, power)) throw new Error(`Unknown power "${power}". Choose one of: ${Object.keys(POWER).join(', ')}`);
 const history = readHistory();
 const all = songs();
-let song = option('song');
+const again = option('again');
+const old = history.find((h) => h.id === again);
+if (again && !old) throw new Error('This video is not in the list any more.');
+let song = option('song') ?? (old && (old.song === null || all.includes(old.song)) ? (old.song ?? 'none') : undefined);
 if (song === 'none') song = null;
 else if (song && !all.includes(song)) throw new Error(`There is no song "${song}" in the music folder.`);
 else if (!song) {
@@ -36,7 +40,11 @@ else if (!song) {
   const list = all.filter((s) => !/^0[24]-.*-fight/.test(s)).sort((a, b) => last(a) - last(b));
   song = list.find((s) => last(s) === last(list[0]) && Math.random() < 0.4) ?? list[0] ?? null;
 }
-const plan = { ...makePlan(history, choice), song };
+const title = option('title') ?? 'yes';
+if (!['yes', 'no'].includes(title)) throw new Error('--title must be yes or no.');
+const titleFile = path.join(root, 'hook/title.mp4');
+if (title === 'yes' && !fs.existsSync(titleFile)) throw new Error('The opening title is missing. Make it with "npm run hook", or choose to skip it.');
+const plan = { ...(old ? remakePlan(old) : makePlan(history, choice)), song, title: title === 'yes' };
 const id = `ride-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`;
 const work = path.join(root, 'output/work');
 fs.mkdirSync(work, { recursive: true });
@@ -65,7 +73,7 @@ try {
   await new Promise((r) => setImmediate(r));
   if (stopped) throw new Error('stopped');
   tell({ stage: 'Building the scene' });
-  child = fork(path.join(root, 'scripts/render.mjs'), ['--plan', planFile, '--sound', sound, '--out', part, '--power', power], { silent: true });
+  child = fork(path.join(root, 'scripts/render.mjs'), ['--plan', planFile, '--sound', sound, '--out', part, '--power', power, ...(plan.title ? ['--title', titleFile] : [])], { silent: true });
   let failure = '';
   child.stdout.on('data', (d) => {
     process.stdout.write(d);
@@ -81,8 +89,14 @@ try {
   const code = await new Promise((r) => child.on('close', r));
   if (code) throw new Error(stopped ? 'stopped' : failure.trim().slice(-600) || 'the pictures failed');
   fs.renameSync(part, video);
-  addToHistory({ id, date: new Date().toISOString(), file: path.basename(video), seconds: Math.round(end), ...plan });
+  addToHistory({ id, date: new Date().toISOString(), file: path.basename(video), seconds: Math.round(end + (plan.title ? lengthOf(titleFile) : 0)), ...plan }, again);
   ok = true;
+  // only now, when the new video is safe
+  if (old) try {
+    fs.rmSync(videoFile(old), { force: true });
+  } catch (e) {
+    console.error(`The old video could not be deleted: ${e.message}`);
+  }
   console.log('saved', video);
   tell({ finished: path.basename(video) });
 } catch (e) {

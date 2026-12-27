@@ -6,9 +6,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ENDINGS, EVENTS, PAIRS, PLACES, TIMES, WEATHERS } from '../src/places.js';
-import { endingGap } from '../src/planner.js';
 import { POWER, checkComputer, ffmpeg } from './computer.mjs';
-import { readHistory } from './history.mjs';
+import { readHistory, removeFromHistory, videoFile } from './history.mjs';
 import { musicFolder, songs } from './sound.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -19,7 +18,7 @@ let worker = null;
 
 function start(choice) {
   const args = Object.entries(choice).flatMap(([k, v]) => [`--${k}`, v]);
-  job = { stage: 'Planning', started: Date.now(), running: true };
+  job = { stage: 'Planning', started: Date.now(), running: true, again: choice.again };
   const mine = job;
   let text = '';
   worker = fork(path.join(root, 'scripts/create.mjs'), args, { silent: true });
@@ -71,12 +70,25 @@ const server = http.createServer(async (req, res) => {
         if (job?.running) return json(res, { error: 'A video is being made already.' }, 409);
         const wish = JSON.parse(await body(req, 5000));
         const choice = {};
-        for (const [k, list] of [['ending', Object.keys(ENDINGS)], ['place', Object.keys(PLACES)], ['time', Object.keys(TIMES)], ['weather', Object.keys(WEATHERS)], ['song', ['none', ...songs()]], ['power', Object.keys(POWER)]]) {
+        if (wish.again) {
+          if (!readHistory().some((h) => h.id === wish.again)) return json(res, { error: 'This video is not in the list any more.' }, 404);
+          choice.again = wish.again;
+        }
+        for (const [k, list] of [['ending', Object.keys(ENDINGS)], ['place', Object.keys(PLACES)], ['time', Object.keys(TIMES)], ['weather', Object.keys(WEATHERS)], ['song', ['none', ...songs()]], ['power', Object.keys(POWER)], ['title', ['yes', 'no']]]) {
           if (!wish[k]) continue;
           if (!list.includes(wish[k])) return json(res, { error: `Unknown ${k}.` }, 400);
           choice[k] = wish[k];
         }
         start(choice);
+        return json(res, { ok: true });
+      }
+      if (url.pathname === '/api/delete') {
+        const { id } = JSON.parse(await body(req, 5000));
+        const entry = readHistory().find((h) => h.id === id);
+        if (!entry) return json(res, { error: 'This video is not in the list any more.' }, 404);
+        if (job?.running && job.again === id) return json(res, { error: 'This video is being made again. Stop that first.' }, 409);
+        fs.rmSync(videoFile(entry), { force: true });
+        removeFromHistory(id);
         return json(res, { ok: true });
       }
       if (url.pathname === '/api/stop') {
@@ -101,11 +113,12 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/state') {
       const history = readHistory().map((h) => ({ ...h, there: fs.existsSync(path.join(root, 'output', h.file)) }));
       return json(res, {
-        job, history, computer: checkComputer(), powers: names(POWER), songs: songs(), pairs: PAIRS, endingGap: endingGap(),
+        job, history, computer: checkComputer(), powers: names(POWER), songs: songs(), pairs: PAIRS,
         endings: names(ENDINGS), places: names(PLACES), events: names(EVENTS), times: TIMES, weathers: WEATHERS,
         fits: Object.fromEntries(Object.entries(PLACES).map(([k, p]) => [k, { times: p.times, weathers: p.weathers }])),
       });
     }
+    if (url.pathname === '/title.mp4' && fs.existsSync(path.join(root, 'hook/title.mp4'))) return send(req, res, path.join(root, 'hook/title.mp4'), 'video/mp4');
     const name = path.basename(decodeURIComponent(url.pathname));
     if (url.pathname.startsWith('/video/') && /^ride-[\d-]+\.mp4$/.test(name) && fs.existsSync(path.join(root, 'output', name))) return send(req, res, path.join(root, 'output', name), 'video/mp4');
     if (url.pathname.startsWith('/music/') && songs().includes(name)) return send(req, res, path.join(musicFolder, name), 'audio/mpeg');

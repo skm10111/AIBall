@@ -58,6 +58,7 @@ const CUES = {
   gust: { clip: 'wind-gusty', from: 6, length: 3, level: -18, in: 0.35, out: 1.4 },
   bumps: { clip: 'hit-3', bumps: true, level: -21 },
   'lamp-off': { clip: 'hit-3', from: 0, length: 0.14, level: -20, rate: 1.7, out: 0.1 },
+  steps: { clip: 'gallop', from: 8.6, length: 2.6, level: -30, rate: 0.55, in: 0.3, out: 0.8 },
   sparks: { clip: 'sparks', from: 0.5, level: -19, in: 0.04, untilHit: true },
   thump: { clip: 'hit-3', from: 0, length: 0.6, level: -15, rate: 0.7, out: 0.3 },
   'thunder-near': { clip: 'thunder-near', from: 0, length: 9, level: -15, in: 0.03, out: 4 },
@@ -79,7 +80,7 @@ export function makeSound(plan, out) {
   const rnd = random(plan.seed + 1);
   const N = Math.round(end * SR);
   const bus = () => new Float32Array(N);
-  const [eng, fx, echo, air, music] = [bus(), bus(), bus(), bus(), bus()];
+  const [eng, fx, echo, air, music, blow] = [bus(), bus(), bus(), bus(), bus(), bus()]; // blow: the hit itself
   const at = (b, p) => {
     const i = Math.floor(p);
     const f = p - i;
@@ -151,7 +152,7 @@ export function makeSound(plan, out) {
     const long = Math.min(20, b.length / SR - 2.2);
     const bed = looper(b, 0.5, long, 1.5);
     let q = 0;
-    const last = ride.safe ? curve([[end - 1.6, 1], [end - 0.1, 0]]) : curve([[hit, 1], [hit + 0.05, 0.4], [hit + 4.4, 0]]);
+    const last = ride.after ? curve([[hit, 1], [hit + 0.05, 0.25], [hit + 1.6, 0.2], [hit + 4, 0.7], [end - 1.5, 0.5], [end - 0.1, 0]]) : ride.safe ? curve([[end - 1.6, 1], [end - 0.1, 0]]) : curve([[hit, 1], [hit + 0.05, 0.4], [hit + 4.4, 0]]);
     add(air, 0, end, (t) => bed(q++) * k * Math.min(1, t / 0.6) * (1 - 0.88 * inside(t)) * last(t));
   }
 
@@ -254,17 +255,41 @@ export function makeSound(plan, out) {
     const long = ['rocks', 'off-hill', 'train'].includes(plan.ending);
     const b = clip(long ? 'hit-2' : 'hit-1');
     const k = long ? db(loudest(clip('hit-1')) + 5 - loudest(b)) : db(6);
-    add(fx, hit, hit + (long ? 3 : 2), (t) => at(b, (t - hit) * SR) * k * Math.min(1, (hit + (long ? 3 : 2) - t) / 0.6));
+    const stay = long ? 3 : 2;
+    add(blow, hit, hit + stay, (t) => at(b, (t - hit) * SR) * k * 1.5 * Math.min(1, (hit + stay - t) / 0.6));
+    // it happens to us: metal at the ears, a punch in the chest, and then the body on the ground
+    const crunch = clip('hit-3');
+    const near = db(-3 - loudest(crunch));
+    add(blow, hit, hit + 0.9, (t) => at(crunch, (t - hit) * SR * 0.85) * near * Math.min(1, (hit + 0.9 - t) / 0.4));
+    const punch = (t0, gain, low, fall) => {
+      let p = 0;
+      add(blow, t0, t0 + 0.7, (t) => {
+        p += (low + 95 * Math.exp(-(t - t0) * 24)) / SR;
+        return gain * Math.sin(2 * Math.PI * p) * Math.exp(-(t - t0) * fall) * Math.min(1, (t - t0) / 0.002, (t0 + 0.7 - t) / 0.1);
+      });
+    };
+    punch(hit, 1, 52, 7);
+    punch(hit + 0.42, 0.6, 46, 9);
+    // rounded off, so that it is dense and loud without a hard crack
+    for (let i = Math.round(hit * SR); i < Math.min(N, Math.round((hit + stay) * SR)); i++) blow[i] = 0.84 * Math.tanh(blow[i] * 0.75);
     let q = 0.8 * SR;
     const [r, g] = [curve([[hit + 0.7, 1], [hit + 2, 0.85], [hit + 3.7, 0.42]]), curve([[hit + 0.7, 0], [hit + 1.1, 1], [hit + 2.4, 0.8], [hit + 3.8, 0]])];
     add(eng, hit + 0.7, hit + 3.8, (t) => {
       q += r(t);
       return at(e1, q) * g(t) * db(-1);
     });
+    if (ride.after) {
+      // a high ringing in the ears, and the heart, which becomes slower
+      const { from, to } = ride.after;
+      const ring = curve([[hit + 0.3, 0], [hit + 0.8, 1], [from + 2, 0.55], [to, 0]]);
+      add(fx, hit + 0.3, to, (t) => 0.018 * ring(t) * (Math.sin(2 * Math.PI * 3150 * t) + 0.6 * Math.sin(2 * Math.PI * 3158 * t)));
+      for (let t0 = from - 1; t0 < to - 0.4; t0 += 0.78 + 0.04 * (t0 - from)) for (const [d, a] of [[0, 0.34], [0.24, 0.22]]) add(fx, t0 + d, t0 + d + 0.3, (t) => a * Math.sin(2 * Math.PI * (58 - 40 * (t - t0 - d)) * (t - t0 - d)) * Math.exp(-(t - t0 - d) * 13) * Math.min(1, (t - t0 - d) / 0.008));
+    } else {
     const horn = clip('horn-2', 'lowpass=f=1800');
     add(fx, hit + 1.4, hit + 4, (t) => at(horn, (t - hit - 1.4) * SR) * db(-7) * Math.min(1, (hit + 4 - t) / 0.3));
     const piece = clip('hit-3');
     add(fx, hit + 3.9, hit + 5, (t) => at(piece, (t - hit - 3.9) * SR) * db(-3) * Math.min(1, (hit + 5 - t) / 0.25));
+    }
   }
 
   // --- music ---
@@ -296,13 +321,17 @@ export function makeSound(plan, out) {
   }
 
   const mix = bus();
-  for (let i = 0; i < N; i++) mix[i] = eng[i] + fx[i] + air[i] + music[i];
+  for (let i = 0; i < N; i++) {
+    // everything steps back for a moment just before the hit: that makes it feel harder
+    const u = ride.safe ? 1 : (hit - i / SR) / 0.16;
+    mix[i] = (eng[i] + fx[i] + air[i] + music[i]) * (u > 0 && u < 1 ? 0.45 + 0.55 * u : 1) + blow[i];
+  }
   // a very short fade takes away the click at the end of the ride
   const temp = `${out}.f32`;
   fs.writeFileSync(temp, Buffer.from(mix.buffer));
-  execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'f32le', '-ar', String(SR), '-ac', '1', '-i', temp, '-af', 'volume=0.5dB,alimiter=limit=0.8:level=false:attack=2:release=80', '-c:a', 'flac', '-sample_fmt', 's16', out]);
+  execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'f32le', '-ar', String(SR), '-ac', '1', '-i', temp, '-af', 'volume=0.5dB,alimiter=limit=0.87:level=false:attack=2:release=80', '-c:a', 'flac', '-sample_fmt', 's16', out]);
   fs.unlinkSync(temp);
-  const parts = { eng, fx, air, music };
+  const parts = { eng, fx, air, music, blow };
   const level = (b, a, z) => {
     let sum = 0;
     for (let i = Math.round(a * SR); i < Math.round(z * SR); i++) sum += b[i] ** 2;

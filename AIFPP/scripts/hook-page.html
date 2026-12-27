@@ -1,0 +1,135 @@
+<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#000}</style><canvas id="c" width="1080" height="1920"></canvas>
+<script type="module">
+// Draws the opening title picture by picture. See make-hook.mjs.
+const { names, FRAMES, SHOT, CUTS, WIDE } = await fetch('/set.json').then((r) => r.json());
+const [W, H] = [1080, 1920];
+const g = document.getElementById('c').getContext('2d');
+const shots = await Promise.all(names.map((n) => Promise.all(Array.from({ length: SHOT }, async (_, i) => createImageBitmap(await (await fetch(`/shot/${n}/${i}.jpg`)).blob())))));
+const small = shots.map((s) => s.map((b) => { const c = new OffscreenCanvas(360, 640); c.getContext('2d').drawImage(b, 0, 0, 360, 640); return c; }));
+const clamp = (x) => Math.min(1, Math.max(0, x));
+const ease = (x) => 1 - (1 - clamp(x)) ** 3;
+const inOut = (x) => { const t = clamp(x); return t * t * (3 - 2 * t); };
+const starts = CUTS.reduce((a, n) => [...a, a.at(-1) + n], [0]);
+const face = (size) => `${size}px Impact, "Arial Black", sans-serif`;
+/** A shot over the whole picture: it comes in like a turning page and settles from a small zoom. */
+function page(i, u, f) {
+  const b = shots[i % shots.length][Math.min(SHOT - 1, 1 + u)];
+  const zoom = 1.16 - 0.1 * ease(u / 4) + 0.012 * u;
+  const slide = u === 0 && f ? 0.16 : 0;
+  const way = i % 2 ? 1 : -1;
+  g.save();
+  g.translate(W / 2, H / 2 + slide * way * H);
+  g.rotate((i % 3 - 1) * 0.022 * (1 - ease(u / 5)));
+  g.scale(zoom, zoom * (1 + slide));
+  g.drawImage(b, -W / 2, -H / 2, W, H);
+  if (slide) { g.globalAlpha = 0.45; for (const q of [-90, 90, 180]) g.drawImage(b, -W / 2, -H / 2 + q * way, W, H); }
+  g.restore();
+}
+/** All incidents at once; the wall of pictures moves slowly. */
+function wall(f, zoom, light) {
+  g.save();
+  g.translate(W / 2, H / 2);
+  g.scale(zoom, zoom);
+  g.rotate(-0.07);
+  const [w, h] = [300, 440];
+  for (let r = -4; r <= 4; r++) for (let q = -3; q <= 3; q++) {
+    const k = (((r * 7 + q * 3 + 2) % names.length) + names.length) % names.length;
+    const drift = (q % 2 ? 1 : -1) * (f - WIDE) * 3.2;
+    const x = q * (w + 10) - w / 2;
+    const y = r * (h + 10) - h / 2 + drift;
+    const t = (f + k * 3) % (SHOT * 2 - 2);
+    g.drawImage(small[k][t < SHOT ? t : SHOT * 2 - 2 - t], 0, 100, 360, 528, x, y, w, h);
+  }
+  g.restore();
+  g.fillStyle = `rgba(22,2,4,${1 - light})`;
+  g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'soft-light';
+  g.fillStyle = 'rgba(255,40,20,.55)';
+  g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'source-over';
+}
+const text = (s, y, size, how) => {
+  g.font = face(size);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  how(s, 0, y);
+};
+const thick = (s, x, y, size, fill, edge = '#1a0204') => {
+  g.lineJoin = 'round';
+  for (let i = 14; i > 0; i -= 2) { g.fillStyle = edge; g.fillText(s, x + i * 0.5, y + i); }
+  g.shadowColor = 'rgba(0,0,0,.85)'; g.shadowBlur = 38;
+  g.strokeStyle = edge; g.lineWidth = size * 0.055; g.strokeText(s, x, y);
+  g.shadowBlur = 0;
+  g.fillStyle = fill; g.fillText(s, x, y);
+};
+const metal = (y, size, a, b, c) => { const q = g.createLinearGradient(0, y - size / 2, 0, y + size / 2); q.addColorStop(0, a); q.addColorStop(0.5, b); q.addColorStop(0.52, c); q.addColorStop(1, a); return q; };
+const mask = new OffscreenCanvas(W, H);
+const lines = [['HOW IT', 30, 318], ['ENDS?', 375, 372]];
+function draw(f) {
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = 1;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, W, H);
+  const shakeAt = (f0, a) => (f >= f0 ? a * Math.exp(-(f - f0) / 3.2) : 0);
+  const shake = shakeAt(WIDE + 11, 30) + shakeAt(5, 12) + shakeAt(17, 16);
+  g.translate(Math.sin(f * 9.1) * shake, Math.cos(f * 7.3) * shake);
+  if (f < WIDE) {
+    const i = starts.findLastIndex((s) => f >= s);
+    page(i, f - starts[i], f);
+    // a dark band, so that the words can be read on every picture
+    const q = g.createLinearGradient(0, 480, 0, 1300);
+    q.addColorStop(0, 'rgba(0,0,0,0)'); q.addColorStop(0.35, 'rgba(0,0,0,.42)'); q.addColorStop(0.7, 'rgba(0,0,0,.42)'); q.addColorStop(1, 'rgba(0,0,0,0)');
+    if (f >= 5) { g.fillStyle = q; g.fillRect(0, 480, W, 820); }
+    if (f - starts[i] === 0 && f) { g.fillStyle = 'rgba(255,240,225,.12)'; g.fillRect(-60, -60, W + 120, H + 120); }
+    for (const [s, y, f0, size] of [['CAN YOU', 765, 5, 250], ['GUESS', 1040, 17, 330]]) if (f >= f0) {
+      const k = 1 + 1.1 * (1 - ease((f - f0) / 4));
+      g.save(); g.translate(W / 2, y); g.scale(k, k); g.globalAlpha = clamp((f - f0 + 1) / 2);
+      text(s, 0, size, (a, x, z) => thick(a, x, z, size, metal(0, size, '#ffffff', '#ffffff', '#cfd3da')));
+      g.restore();
+    }
+  } else {
+    const u = f - WIDE;
+    const out = clamp((f - (FRAMES - 9)) / 8);
+    wall(f, 1.35 - 0.3 * ease(u / 16) + 0.9 * out ** 2, 0.25 + 0.42 * inOut(u / 14) - 0.1 * inOut((u - 30) / 20));
+    // the letters are windows at first, so large that one can look through them; then they close and become solid
+    const land = inOut(u / 11);
+    const k = (1 + 5.5 * (1 - land) ** 2.2) * (1 + 0.02 * Math.max(0, u - 11) / 10) * (1 + 7 * out ** 3);
+    const solid = clamp((u - 10) / 5);
+    const m = mask.getContext('2d');
+    m.setTransform(1, 0, 0, 1, 0, 0);
+    m.globalCompositeOperation = 'source-over';
+    m.clearRect(0, 0, W, H);
+    m.save(); m.translate(W / 2, 830); m.scale(k, k);
+    m.textAlign = 'center'; m.textBaseline = 'middle'; m.fillStyle = '#fff';
+    for (const [s, y, size] of lines) { m.font = face(size); m.fillText(s, 0, y); }
+    m.restore();
+    m.globalCompositeOperation = 'source-in';
+    const n = Math.floor(u / 2) % names.length;
+    m.drawImage(shots[n][(u % 2) * 3 + 2], -60, -100, W + 120, H + 200);
+    if (solid < 1) {
+      g.fillStyle = `rgba(150,8,10,${0.8 * (1 - solid)})`; g.fillRect(-60, -60, W + 120, H + 120);
+      g.drawImage(mask, 0, 0);
+    }
+    if (solid > 0) {
+      g.save(); g.translate(W / 2, 830); g.scale(k, k); g.globalAlpha = solid;
+      for (const [s, y, size] of lines) text(s, y, size, (a, x, z) => thick(a, x, z, size, s === 'ENDS?' ? metal(y, size, '#ffd76a', '#ffb31f', '#e07a08') : metal(y, size, '#ffffff', '#ffffff', '#cfd3da')));
+      g.restore();
+    }
+    if (u >= 9) {
+      const a = clamp((u - 9) / 4);
+      g.save(); g.translate(W / 2, 560 + 60 * (1 - ease((u - 9) / 6))); g.scale(k, k); g.globalAlpha = a * (1 - out);
+      text('CAN YOU GUESS', 0, 150, (q, x, z) => thick(q, x, z, 150, '#ffffff'));
+      g.restore();
+    }
+    const flash = u < 2 ? 0.55 - 0.25 * u : u >= 11 && u < 16 ? 0.75 * (1 - (u - 11) / 5) : 0;
+    if (flash > 0) { g.fillStyle = `rgba(255,236,214,${flash})`; g.fillRect(-60, -60, W + 120, H + 120); }
+    if (out > 0) { g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = `rgba(0,0,0,${clamp((out - 0.45) / 0.5)})`; g.fillRect(0, 0, W, H); }
+  }
+}
+for (let f = 0; f < FRAMES; f++) {
+  draw(f);
+  const blob = await new Promise((r) => document.getElementById('c').toBlob(r, 'image/jpeg', 0.96));
+  await fetch('/frame/' + f, { method: 'POST', body: blob });
+}
+fetch('/finished', { method: 'POST' });
+</script>

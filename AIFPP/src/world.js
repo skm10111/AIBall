@@ -4,13 +4,30 @@ import { NOISE, V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
 import { makeLand } from './land.js';
 import { buildOffroad } from './offroad.js';
 import { buildProps } from './props.js';
+import { withAsphalt, withGround, withScan } from './surface.js';
 
 export const LAMP_STEP = 11;
 /** Sideways place of the other carriageway on the wide road. */
 export const OTHER = -13;
 
 const vec = (a) => new THREE.Vector3(...a);
-const skyMaterial = (look) =>
+/** A photo of the sky, turned so that its sun stands where our light comes from. `most`: the brightest it may be. */
+const photoSky = (look, photo, most) =>
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: { photo: { value: photo }, low: { value: vec(look.fogColor) }, sun: { value: look.sun }, place: { value: V(look.photo.sun[0], look.photo.gain, most) }, tint: { value: vec(look.photo.tint) }, knee: { value: most > 10 ? 1.6 : 0.15 }, dust: { value: look.fog > 0.004 ? 0.5 : 0.1 }, flash: { value: 0 }, time: { value: 0 } },
+    vertexShader: 'varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader: `varying vec3 d;uniform sampler2D photo;uniform vec3 low,sun,place,tint;uniform float dust,knee;void main(){vec3 v=normalize(d);
+      float up=asin(clamp(v.y,-1.,1.))/3.14159265,x=place.x+(atan(v.x,-v.z)-atan(sun.x,-sun.z))/6.2831853;
+      // the photo is the upper half of a 4096 x 2048 picture, plus 40 lines
+      vec3 c=min(texture2D(photo,vec2(x,1.-(.5-max(up,-.015))*2048./1064.)).rgb*place.y*tint,vec3(place.z));
+      // bright clouds keep their shape instead of glowing
+      float top=max(c.r,max(c.g,c.b));if(top>.8)c*=(.8+(top-.8)/(1.+(top-.8)*knee))/top;
+      c=mix(low,c,smoothstep(-.02,dust,v.y));if(v.y<0.)c=mix(c,low*.35,smoothstep(0.,-.12,v.y));gl_FragColor=vec4(c,1.);}`,
+  });
+const skyMaterial = (look, photo, most) => look.photo ? photoSky(look, photo, most) :
   new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -56,7 +73,7 @@ function makeStrip({ roadX, roadY }, profile, from, to, step, uvLength, shade) {
   return g;
 }
 
-export function buildWorld(renderer, ride, look) {
+export function buildWorld(renderer, ride, look, scan) {
   const { roadX, roadY, place, wide } = ride;
   const { land, sea, inTunnel } = makeLand(ride);
   const strip = (...a) => makeStrip(ride, ...a);
@@ -96,7 +113,7 @@ export function buildWorld(renderer, ride, look) {
   scene.fog.color.setRGB(...look.fogColor);
   const backdrop = new THREE.Group();
   scene.add(backdrop);
-  const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 32), skyMaterial(look));
+  const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 32), skyMaterial(look, scan.sky, 30));
   skyMesh.renderOrder = -2;
   backdrop.add(skyMesh);
   const peaks = { cliff: 1.35, coast: 0.7, desert: 0.55, plain: 0.8 }[place.land];
@@ -138,7 +155,7 @@ export function buildWorld(renderer, ride, look) {
       backdrop.add(m);
     }
   const envScene = new THREE.Scene();
-  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 48, 32), skyMaterial(look)));
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 48, 32), skyMaterial(look, scan.sky, 7)));
   const ground = new THREE.Mesh(new THREE.CircleGeometry(49, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(...look.low.map((v) => v * (0.12 + 0.5 * look.snow))) }));
   ground.position.y = -1.4;
   envScene.add(ground);
@@ -152,6 +169,7 @@ export function buildWorld(renderer, ride, look) {
   Object.assign(sun.shadow.camera, { left: -58, right: 58, top: 58, bottom: -58, near: 1, far: 300 });
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.05;
+  sun.shadow.radius = look.soft;
   scene.add(sun, sun.target);
 
   // --- road ---
@@ -160,7 +178,7 @@ export function buildWorld(renderer, ride, look) {
     g.fillRect(0, 0, w, h);
     for (let i = 0; i < 90000; i++) {
       const v = rr(35, 135) | 0;
-      g.fillStyle = `rgba(${v},${v - 2},${v - 5},.42)`;
+      g.fillStyle = `rgba(${v},${v - 2},${v - 5},.12)`; // the real grain comes from the scan
       g.fillRect(rnd() * w, rnd() * h, rr(1, 3), rr(1, 3));
     }
     for (const x of [0.17, 0.33, 0.67, 0.83]) {
@@ -171,9 +189,9 @@ export function buildWorld(renderer, ride, look) {
       g.fillStyle = q;
       g.fillRect((x - 0.05) * w, 0, 0.1 * w, h);
     }
-    g.strokeStyle = 'rgba(16,15,15,.8)';
+    g.strokeStyle = 'rgba(16,15,15,.5)';
     for (let k = 0; k < 6; k++) {
-      g.lineWidth = rr(2, 5);
+      g.lineWidth = rr(2, 5) * 0.45;
       g.beginPath();
       let x = rr(0.1, 0.9) * w;
       let y = rnd() * h * 0.7;
@@ -221,8 +239,8 @@ export function buildWorld(renderer, ride, look) {
     m.frustumCulled = false;
     return m;
   };
-  const roadMat = mat(0xffffff, look.wetRoad ? 0.24 : look.snow ? 0.6 : 0.72, 0, { map: asphalt, ...(look.wetRoad ? { clearcoat: 0.6, clearcoatRoughness: 0.12 } : {}) });
-  const dirt = mat(look.snow ? 0xc9d2dc : place.land === 'desert' ? 0xb58a5c : look.wetRoad ? 0x4b4034 : 0x7a6650, 1);
+  const roadMat = withAsphalt(mat(0xffffff, look.wetRoad ? 0.24 : look.snow ? 0.6 : 0.78, 0, { map: asphalt, ...(look.wetRoad ? { clearcoat: 0.6, clearcoatRoughness: 0.12 } : {}) }), scan.asphalt, { grain: look.wetRoad ? 0.7 : 0.9, bumps: look.wetRoad ? 0.5 : 1 });
+  const dirt = withGround(mat(look.snow ? 0xc9d2dc : place.land === 'desert' ? 0xb58a5c : look.wetRoad ? 0x4b4034 : 0x7a6650, 1), scan, { steepness: 0 });
   for (const [a, b] of pieces) {
     flat(strip(road, a, b, 2, 18), roadMat);
     flat(strip([[-6.6, -0.14], [-4.1, -0.015]], a, b, 2, 8), dirt);
@@ -236,7 +254,7 @@ export function buildWorld(renderer, ride, look) {
 
   // --- tunnel ---
   const buildTunnel = () => {
-  flat(strip(Array.from({ length: 15 }, (_, i) => [-4.2 + i * 0.6, 0]), TUNNEL.from, TUNNEL.to, 1.2, 18, (s, x, y) => tunnelLight(s, x, y).map((c) => c * 1.5)), caveMat({ map: asphalt, vertexColors: true }));
+  flat(strip(Array.from({ length: 15 }, (_, i) => [-4.2 + i * 0.6, 0]), TUNNEL.from, TUNNEL.to, 1.2, 18, (s, x, y) => tunnelLight(s, x, y).map((c) => c * 1.5)), withAsphalt(caveMat({ map: asphalt, vertexColors: true }), scan.asphalt, { grain: 0.9 }));
   const concrete = canvas(1024, 1024, (g, w, h) => {
     g.fillStyle = '#b9b2a6';
     g.fillRect(0, 0, w, h);
@@ -261,7 +279,7 @@ export function buildWorld(renderer, ride, look) {
   const arch = [[-5.4, 0], [-5.4, 1], [-5.4, 2], [-5.4, 3.2]];
   for (let i = 1; i < 14; i++) arch.push([-5.4 * Math.cos((i / 14) * Math.PI), 3.2 + 3.5 * Math.sin((i / 14) * Math.PI)]);
   arch.push([5.4, 3.2], [5.4, 2], [5.4, 1], [5.4, 0]);
-  const walls = flat(strip(arch, TUNNEL.from, TUNNEL.to, 1.2, 7, tunnelLight), caveMat({ map: concrete, vertexColors: true, side: THREE.DoubleSide }));
+  const walls = flat(strip(arch, TUNNEL.from, TUNNEL.to, 1.2, 7, tunnelLight), withScan(caveMat({ map: concrete, vertexColors: true, side: THREE.DoubleSide }), 'concrete', { size: 3, grain: 0.6 }));
   walls.castShadow = true;
   for (const side of [-1, 1]) flat(strip(side < 0 ? [[-5.4, 0.22], [-4.25, 0.22], [-4.25, 0]] : [[4.25, 0], [4.25, 0.22], [5.4, 0.22]], TUNNEL.from, TUNNEL.to, 1.2, 4, tunnelLight), caveMat({ color: 0x9a9388, vertexColors: true }));
   const caveLamp = caveMat({ color: 0xffffff });
@@ -272,10 +290,7 @@ export function buildWorld(renderer, ride, look) {
   scene.add(lampMesh);
   // a tunnel whose lamps go off has no light at the far end
   if (ride.lightsOff) mesh(scene, new THREE.PlaneGeometry(14, 14), new THREE.MeshBasicMaterial({ color: 0x030202, fog: false }), roadX(TUNNEL.to - 3), roadY(TUNNEL.to - 3) + 3, 3 - TUNNEL.to);
-  const stone = concrete.clone();
-  stone.wrapS = THREE.RepeatWrapping;
-  stone.repeat.set(1 / 6, 1 / 6);
-  const wallMat = mat(0xfff0d8, 0.95, 0, { side: THREE.DoubleSide, map: stone });
+  const wallMat = withScan(mat(0xd9d0be, 0.95, 0, { side: THREE.DoubleSide }), 'concrete', { size: 4 });
   for (const s of [TUNNEL.from, TUNNEL.to]) {
     const shape = new THREE.Shape().moveTo(-20, -1).lineTo(-20, 13).lineTo(-15, 16).lineTo(15, 16).lineTo(20, 13).lineTo(20, -1).lineTo(-20, -1);
     shape.holes.push(new THREE.Path(arch.map(([x, y]) => new THREE.Vector2(x, y - (y ? 0 : 1)))));
@@ -283,7 +298,7 @@ export function buildWorld(renderer, ride, look) {
     const first = s === TUNNEL.from;
     mesh(scene, g, wallMat, roadX(s), roadY(s), -s + (first ? 0 : -0.9));
     const rim = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(arch.map(([x, y]) => V(x * 1.05, y * 1.04, 0))), 60, 0.28, 8);
-    mesh(scene, rim, mat(0x857b6d, 0.95), roadX(s), roadY(s), -s + (first ? 0.9 : -0.9));
+    mesh(scene, rim, withScan(mat(0x857b6d, 0.95), 'concrete'), roadX(s), roadY(s), -s + (first ? 0.9 : -0.9));
   }
 
   };
@@ -336,9 +351,9 @@ export function buildWorld(renderer, ride, look) {
     // fine detail, so that slopes near the road do not look like plastic
     soil.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader.replace('void main() {', 'varying vec3 wp;void main(){wp=position;');
-      sh.fragmentShader = sh.fragmentShader.replace('void main() {', NOISE + 'varying vec3 wp;void main(){').replace('#include <color_fragment>', '#include <color_fragment>\nvec2 gp=wp.xz+wp.y*vec2(.7,1.3);float near=1.-smoothstep(40.,160.,vViewPosition.z);diffuseColor.rgb*=.72+.36*n(gp*.45)+near*(.34*n(gp*2.3)+.3*n(gp*9.)-.16);');
+      sh.fragmentShader = sh.fragmentShader.replace('void main() {', NOISE + 'varying vec3 wp;void main(){').replace('#include <color_fragment>', '#include <color_fragment>\nvec2 gp=wp.xz+wp.y*vec2(.7,1.3);float near=1.-smoothstep(40.,160.,vViewPosition.z);diffuseColor.rgb*=.72+.36*n(gp*.45)+near*(.2*n(gp*2.3)-.1);');
     };
-    flat(g, soil);
+    flat(g, withGround(soil, scan));
   }
 
   // --- grass, trees and bushes, in blocks so that far ones are skipped ---
@@ -387,7 +402,7 @@ export function buildWorld(renderer, ride, look) {
     scene.add(im);
   }
   const steel = mat(0x85837e, 0.85, 0.15, { side: THREE.DoubleSide });
-  const tools = { scene, ride, look, place, land, sea, inTunnel, strip, flat, steel, NEAR, FINISH, TUNNEL, steep, wide, m4 };
+  const tools = { scan, scene, ride, look, place, land, sea, inTunnel, strip, flat, steel, NEAR, FINISH, TUNNEL, steep, wide, m4 };
   const extra = buildProps(tools);
   const offroad = buildOffroad(tools);
 

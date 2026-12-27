@@ -18,21 +18,23 @@ const STEEP = ['cliff', 'coast'];
 // twists: the versions of an ending. They take turns, so the same ending is different the next time.
 export const ENDINGS = {
   'truck-car': { name: 'Car hidden behind the truck', twists: ['pull'], roads: ['two'] },
-  brake: { name: 'You look at the fuel, the car in front brakes', twists: ['petrol'], roads: ['two', 'wide'] },
+  brake: { name: 'You look at the fuel, the car in front brakes', twists: ['petrol', 'survive'], roads: ['two', 'wide'] },
   'wrong-lane': { name: 'A car jumps out from behind an oncoming truck', twists: ['second', 'hit', 'survive'], roads: ['two'] },
-  'truck-side': { name: 'The truck moves into you while you pass it', twists: ['view', 'mirror', 'fuel'], roads: ['two', 'wide'] },
+  'truck-side': { name: 'The truck moves into you while you pass it', twists: ['view', 'mirror', 'fuel', 'survive'], roads: ['two', 'wide'] },
   'dark-tunnel': { name: 'The tunnel lights go off', twists: ['dark'], roads: ['two'] },
   'side-road': { name: 'A car comes out of a side road', twists: ['sudden'], roads: ['two', 'wide'], land: OPEN },
   animal: { name: 'A deer jumps onto the road', twists: ['second', 'hit', 'survive'], roads: ['two'], land: ['plain', 'desert'] },
-  rocks: { name: 'Rocks fall from the mountain', twists: ['few', 'sudden'], roads: ['two'], land: STEEP },
+  rocks: { name: 'Rocks fall from the mountain', twists: ['few', 'sudden', 'survive'], roads: ['two'], land: STEEP },
   'off-hill': { name: 'Too fast, off the edge', twists: ['view', 'fast'], roads: ['two'], land: STEEP },
   race: { name: 'A race, and the other car cannot stop', twists: ['mirror'], roads: ['two'] },
   'truck-cross': { name: 'A truck crosses from the other side', twists: ['second', 'hit', 'survive'], roads: ['wide'] },
   'between-trucks': { name: 'Between two trucks, and it goes wrong', twists: ['fall', 'squeeze'], roads: ['two', 'wide'] },
   train: { name: 'A race against the train', twists: ['cross', 'slip'], roads: ['two', 'wide'], land: OPEN },
   safe: { name: 'A very close call, and home safely', twists: ['room'], roads: ['two'] },
+  quiet: { name: 'All the signs of danger, and nothing happens', twists: ['fuel', 'mirror', 'truck', 'wobble'], roads: ['two', 'wide'] },
 };
 
+// scare: a false alarm. It looks like a bad ending, and then nothing happens. The bad ending may still come later.
 // wild: every ride gets at least one of these. land: the event needs this kind of land.
 export const EVENTS = {
   sprint: { name: 'You lean forward and go really fast', roads: ['two', 'wide'], wild: true },
@@ -44,7 +46,13 @@ export const EVENTS = {
   oncoming: { name: 'Car passes with its horn', roads: ['two'] },
   overtake: { name: 'You overtake a slow vehicle', roads: ['two', 'wide'] },
   tunnel: { name: 'Tunnel', roads: ['two'], notWith: ['dark-tunnel', 'train'] },
-  fuel: { name: 'Look at the fuel', roads: ['two', 'wide'], notWith: ['brake', 'dark-tunnel', 'truck-side'] },
+  fuel: { name: 'Look at the fuel', roads: ['two', 'wide'], scare: true },
+  'deer-pass': { name: 'A deer near the road', roads: ['two'], land: OPEN, scare: true },
+  'small-stones': { name: 'Small stones fall, no big one', roads: ['two'], land: STEEP, scare: true },
+  'truck-drift': { name: 'A truck comes close beside you', roads: ['two', 'wide'], scare: true },
+  tailgate: { name: 'A car fills the mirror, then goes around', roads: ['two', 'wide'], scare: true },
+  'head-on': { name: 'A car in your lane gets back in time', roads: ['two'], scare: true },
+  wobble: { name: 'The bars shake at full speed', roads: ['two', 'wide'], scare: true },
   'near-miss': { name: 'Car in front brakes, you just stop', roads: ['two', 'wide'], notWith: ['brake'] },
   overtaken: { name: 'A fast car overtakes you', roads: ['two', 'wide'], notWith: ['race'] },
   'big-truck': { name: 'Big truck passes close, wind hits you', roads: ['two'], notWith: ['wrong-lane'] },

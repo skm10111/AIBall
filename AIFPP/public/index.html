@@ -31,7 +31,10 @@
   li { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
   li:first-child { border-top: 0; }
   li span { color: var(--soft); font-size: 14px; display: block; }
-  li button { padding: 7px 16px; flex: none; }
+  li button { padding: 7px 14px; flex: none; }
+  li .tools { display: flex; gap: 8px; flex: none; }
+  button.danger { color: #ff9c86; }
+  @media (max-width: 560px) { li { flex-wrap: wrap; } }
   @media (max-width: 800px) { .top, .grid { grid-template-columns: minmax(0, 1fr); } }
 </style>
 <main>
@@ -45,6 +48,10 @@
           <label>Place <select id="place"></select></label>
           <label>Time of day <select id="time"></select></label>
           <label>Weather <select id="weather"></select></label>
+        </div>
+        <div class="song">
+          <label>Opening title <select id="opening"><option value="yes">Start with "Can you guess how it ends?"</option><option value="no">Skip the title</option></select></label>
+          <div class="row" style="margin-top:12px"><button class="quiet" id="watch">Watch the title</button></div>
         </div>
         <div class="song">
           <label>Song <select id="song"></select></label>
@@ -151,7 +158,7 @@ function draw(first) {
     else say('Your video is ready.');
   }
   const list = [...state.history].reverse();
-  const now = JSON.stringify(list);
+  const now = JSON.stringify([list, $('create').disabled]);
   if (draw.last !== now) {
     draw.last = now;
     $('history').replaceChildren(...list.map((h) => {
@@ -159,19 +166,36 @@ function draw(first) {
       const text = document.createElement('div');
       text.textContent = state.endings[h.ending] ?? h.ending;
       const small = document.createElement('span');
-      small.textContent = [state.places[h.place], state.times[h.time], state.weathers[h.weather], h.song ? nice(h.song) : 'No music', `${h.seconds} s`, new Date(h.date).toLocaleString()].join(', ');
+      small.textContent = [state.places[h.place], state.times[h.time], state.weathers[h.weather], h.song ? nice(h.song) : 'No music', ...(h.title ? ['With title'] : []), `${h.seconds} s`, new Date(h.date).toLocaleString()].join(', ');
       text.append(small);
-      const b = document.createElement('button');
-      b.className = 'quiet';
-      b.textContent = h.there ? 'Play' : 'Deleted';
-      b.disabled = !h.there;
-      b.onclick = () => play(h);
-      li.append(text, b);
+      const tools = document.createElement('div');
+      tools.className = 'tools';
+      const name = `${state.endings[h.ending] ?? h.ending}, ${new Date(h.date).toLocaleString()}`;
+      const button = (label, off, act, more = '') => {
+        const b = document.createElement('button');
+        b.className = 'quiet' + more;
+        b.textContent = label;
+        b.setAttribute('aria-label', `${label}: ${name}`);
+        b.disabled = off;
+        b.onclick = act;
+        tools.append(b);
+      };
+      button(h.there ? 'Play' : 'No file', !h.there, () => play(h));
+      button('Make again', $('create').disabled, () => again(h, name));
+      button('Delete', busy && state.job.again === h.id, () => remove(h, name), ' danger');
+      li.append(text, tools);
       return li;
     }));
     if (!list.length) $('history').innerHTML = '<li><span>No videos yet. Press "Create video" to make the first one.</span></li>';
+    // a deleted video must not stay in the player
+    const open = $('player').getAttribute('src');
+    if (open?.startsWith('/video/') && !list.some((h) => h.there && open === '/video/' + h.file)) {
+      $('player').removeAttribute('src');
+      $('player').load();
+      $('title').textContent = 'Player';
+    }
     const newest = list.find((h) => h.there);
-    if (newest && !$('player').src) {
+    if (newest && !$('player').getAttribute('src')) {
       $('player').src = '/video/' + newest.file;
       $('title').textContent = state.endings[newest.ending];
     }
@@ -190,6 +214,13 @@ async function load(first) {
 }
 for (const id of ['ending', 'place', 'time', 'weather']) $(id).onchange = limits;
 $('power').onchange = () => { try { localStorage.power = $('power').value; } catch {} };
+try { if (localStorage.opening === 'no') $('opening').value = 'no'; } catch {}
+$('opening').onchange = () => { try { localStorage.opening = $('opening').value; } catch {} };
+$('watch').onclick = () => {
+  $('player').src = '/title.mp4';
+  $('title').textContent = 'Opening title';
+  $('player').play().catch(() => {});
+};
 $('song').onchange = () => {
   const s = $('song').value;
   $('listen').pause();
@@ -199,13 +230,34 @@ $('song').onchange = () => {
 $('create').onclick = async () => {
   $('create').disabled = true;
   try {
-    await post('/api/create', JSON.stringify(Object.fromEntries(['ending', 'place', 'time', 'weather', 'song', 'power'].map((k) => [k, $(k).value]))));
+    await post('/api/create', JSON.stringify(Object.fromEntries(['ending', 'place', 'time', 'weather', 'song', 'power'].map((k) => [k, $(k).value]).concat([['title', $('opening').value]]))));
     await load();
   } catch (e) {
     say(e.message, true);
     $('create').disabled = false;
   }
 };
+/** The same ride with the newest version of the program. */
+async function again(h, name) {
+  if (!confirm(`Make this video again with the newest version?\n\n${name}\n\nThe ride and song stay the same. "Opening title" and "Computer load" are used as chosen above. The new video replaces the old one when it is finished.`)) return;
+  try {
+    await post('/api/create', JSON.stringify({ again: h.id, power: $('power').value, title: $('opening').value }));
+    await load();
+    $('status').scrollIntoView({ block: 'center' });
+  } catch (e) {
+    say(e.message, true);
+  }
+}
+async function remove(h, name) {
+  if (!confirm(`Delete this video for good?\n\n${name}\n\nThe file and its line in the list are removed. This cannot be undone.`)) return;
+  try {
+    await post('/api/delete', JSON.stringify({ id: h.id }));
+    await load();
+    say('The video was deleted.');
+  } catch (e) {
+    say(e.message, true);
+  }
+}
 $('stop').onclick = () => post('/api/stop').catch((e) => say(e.message, true));
 $('add').onclick = () => $('file').click();
 $('file').onchange = async () => {

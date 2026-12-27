@@ -42,24 +42,23 @@
     "song": "08-country-circuit.mp3"
   },
   {
-    "id": "ride-2026-12-26-09-57-27",
-    "date": "2026-12-26T09:58:39.255Z",
-    "file": "ride-2026-12-26-09-57-27.mp4",
-    "seconds": 53,
-    "twist": "squeeze",
-    "seed": 750568001,
-    "ending": "between-trucks",
-    "place": "alps",
+    "id": "ride-2026-12-27-16-43-39",
+    "date": "2026-12-27T16:45:09.187Z",
+    "file": "ride-2026-12-27-16-43-39.mp4",
+    "seconds": 55,
+    "twist": "pull",
+    "seed": 1071183869,
+    "ending": "truck-car",
+    "place": "coast",
     "road": "two",
-    "time": "day",
-    "weather": "rain",
+    "time": "sunset",
+    "weather": "clear",
     "events": [
-      "view",
       "oncoming",
-      "fuel",
-      "near-miss",
-      "sprint"
+      "truck-drift",
+      "racers"
     ],
-    "song": "06-car-chasing-pew-pew.mp3"
+    "song": "03-cliff-road-chill.mp3",
+    "title": true
   }
 ]

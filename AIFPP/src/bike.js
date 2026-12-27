@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { V, canvas, glow, mat, mesh, rnd, rr } from './kit.js';
 import { box, capsule, smax, smin, solid } from './shapes.js';
+import { withScan } from './surface.js';
 
 const angleOf = (v) => ((-225 + (v / 160) * 270) * Math.PI) / 180;
 
@@ -191,9 +192,9 @@ export function buildBike(env) {
     }
   });
   leather.wrapS = leather.wrapT = THREE.RepeatWrapping;
-  const glove = mat(0x6a4630, 0.6, 0, { map: leather, bumpMap: leather, bumpScale: 0.5, vertexColors: true });
-  const pad = mat(0x2a1c14, 0.45, 0, { bumpMap: leather, bumpScale: 0.4, vertexColors: true });
-  const jacket = mat(0x2b2a29, 0.55, 0, { bumpMap: leather, bumpScale: 0.8, vertexColors: true });
+  const glove = withScan(mat(0x4a2f20, 0.55, 0, { vertexColors: true }), 'leather', { size: 0.22, grain: 0.75, bumps: 1.2 });
+  const pad = withScan(mat(0x2a1c14, 0.45, 0, { vertexColors: true }), 'leather', { size: 0.15 });
+  const jacket = withScan(mat(0x2b2a29, 0.5, 0, { vertexColors: true }), 'leather', { size: 0.4, bumps: 1.3 });
   const jeans = mat(0x343a45, 0.95, 0, { bumpMap: leather, bumpScale: 0.5, vertexColors: true });
 
   const hands = [];

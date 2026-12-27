@@ -11,6 +11,11 @@ const GREY = {
   sunset: { low: [0.66, 0.44, 0.36], mid: [0.34, 0.29, 0.33], high: [0.14, 0.15, 0.21], cloudDark: [0.13, 0.12, 0.16], cloudLight: [0.62, 0.4, 0.33], glow: 0.25, light: 0xffc8a0, power: 0.9, ambient: 0.95, exposure: 1 },
   night: { low: [0.045, 0.055, 0.08], mid: [0.026, 0.032, 0.05], high: [0.012, 0.016, 0.028], cloudDark: [0.012, 0.015, 0.024], cloudLight: [0.05, 0.06, 0.085], glow: 0, light: 0x9db4ff, power: 0.2, ambient: 1.1, exposure: 1.15 },
 };
+// Photo skies for dry days and sunsets. sun: where it stands in the photo (part of the width, degrees up).
+export const PHOTO = {
+  day: { sun: [0.5952, 47.9], gain: 1.25, tint: [0.94, 1, 1.06], low: [0.62, 0.7, 0.84] },
+  sunset: { sun: [0.6373, 4.4], gain: 0.4, tint: [1.2, 0.86, 0.66], low: [0.92, 0.57, 0.33] },
+};
 const GROUND = {
   plain: [0x47521f, 0x7a7434, 0x6b5a48],
   desert: [0xb07a45, 0xc99a5e, 0x8a5636],
@@ -30,6 +35,15 @@ export function makeLook(ride) {
   }
   if (place.skyline) look.low = [0.2, 0.125, 0.075];
   if (time === 'sunset' && plan.seed % 2 && !['cliff', 'coast'].includes(place.land)) look.sun = [-look.sun[0], ...look.sun.slice(1)];
+  if (!grey && PHOTO[time]) {
+    const { sun, low } = PHOTO[time];
+    look.photo = { name: time, ...PHOTO[time] };
+    look.low = [...low];
+    // the light comes from where the sun is in the photo; a sunset sun stands a little higher, for longer light
+    const [flat, up] = [Math.hypot(look.sun[0], look.sun[2]), ((time === 'sunset' ? 6.5 : sun[1]) * Math.PI) / 180];
+    look.sun = [(look.sun[0] / flat) * Math.cos(up), Math.sin(up), (look.sun[2] / flat) * Math.cos(up)];
+  }
+  look.soft = grey ? 60 : { day: 14, sunset: 20, night: 26 }[time];
   look.sun = V(...look.sun).normalize();
   look.fog = { rain: 0.0055, storm: 0.0062, snow: 0.0085, wind: 0.0026, clear: 0.0017 }[weather] * (place.land === 'desert' && weather === 'wind' ? 2 : 1);
   look.fogColor = look.low.map((v) => v * 0.92);
