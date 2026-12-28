@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NOISE, V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
-import { WALL } from './story.js';
+import { WALL, cleared } from './story.js';
 import { withScan } from './surface.js';
 
 const paint = (geometry, color) => {
@@ -25,6 +25,8 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     if (s > TUNNEL.from - 6 && s < TUNNEL.to + 6 && Math.abs(d) < 17) return false;
     if (sideRoad !== null && d > 0 && ((Math.abs(s - sideRoad) < 8 && d < 90) || (s < sideRoad + 60 && s > sideRoad - WALL.length && d < 10))) return false;
     if (wide && d < 0 && d > -20) return false;
+    if (ride.open.some((o) => Math.abs(s - o.s) < o.half + (o.left ? 5 : 3) && (d > 0 || o.left) && Math.abs(d) < (o.left ? 140 : 24))) return false;
+    if (ride.space.some((q) => s > q - 16 && s < q + 12 && d > 0 && d < 9.5)) return false;
     if (d > 0 && ride.trail && s > ride.trail.from - 25 && s < ride.trail.to + 12 && d < ride.trail.x(s) + 5.5) return false;
     if (d > 0 && ride.rail && s > ride.rail.from && Math.abs(d - ride.rail.x(s)) < 7) return false;
     if (d > 0 && ride.radars.some((r) => s > r.s - 60 && s < r.s + 3 && d < 11)) return false;
@@ -216,7 +218,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
   }
 
   // ------------------------------------------------------------- rails and low walls
-  const parked = ride.plan.events.includes('near-miss');
+  const parked = ride.plan.events.includes('near-miss') || ride.space.length > 0;
   const offset = parked ? 6.9 : 5.7;
   const rail = (side, a, b, x0 = offset) => {
     if (b - a < 12) return;
@@ -233,6 +235,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     const cuts = [[TUNNEL.from - 1, TUNNEL.to + 1]];
     if (sideRoad !== null && side > 0) cuts.push([sideRoad - WALL.length - 8, sideRoad + 70]);
     if (bend !== null && side > 0) cuts.push([bend - 12, bend + 95]);
+    for (const o of ride.open) if (side > 0 || o.left) cuts.push([o.s - o.half - 1, o.s + o.half + 1]);
     if (ride.trail && side > 0) cuts.push([ride.trail.from - 6, ride.trail.to + 6]);
     let list = [[a, b]];
     for (const [f, t] of cuts) list = list.flatMap(([p, q]) => (t <= p || f >= q ? [[p, q]] : [[p, Math.min(q, f)], [Math.max(p, t), q]].filter(([u, v]) => v - u > 1)));
@@ -241,7 +244,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
   if (steep && place.flags) {
     // low stone blocks along the drop
     const blocks = [];
-    for (const [a, b] of pieces(1, -40, NEAR + 100)) for (let s = a; s < b; s += 2.6) if (Math.sin(s * 0.013 + 1) > -0.72) blocks.push(s);
+    for (const [a, b] of pieces(1, -40, NEAR + 100)) for (let s = a; s < b; s += 2.6) if (!cleared(ride, s, 6) && Math.sin(s * 0.013 + 1) > -0.72) blocks.push(s);
     const im = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 0.75, 1.5), withScan(mat(0xc9c0ac, 0.95), 'concrete', { size: 1.3 }), blocks.length);
     blocks.forEach((s, i) => im.setMatrixAt(i, m4.makeRotationY(rr(-0.06, 0.06)).setPosition(roadX(s) + offset + 0.1, roadY(s) + 0.2, -s)));
     im.castShadow = im.receiveShadow = true;
@@ -256,7 +259,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     const wood = mat(0x4a3a2c, 1);
     const wire = mat(0x15120f, 1);
     for (let s = 4; s < NEAR + 120; s += 38) {
-      if (s > TUNNEL.from - 45 && s < TUNNEL.to + 10) continue;
+      if ((s > TUNNEL.from - 45 && s < TUNNEL.to + 10) || cleared(ride, s, -9)) continue;
       const x = roadX(s) - 9.5;
       const y = land(x, s);
       mesh(scene, new THREE.CylinderGeometry(0.11, 0.16, 9, 8), wood, x, y + 4.5, -s);

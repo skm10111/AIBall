@@ -1,32 +1,76 @@
 // Chooses the next ride so that it feels new, using the history of finished videos.
-import { ENDINGS, EVENTS, PAIRS, PLACES, fits } from './places.js';
+import { AVOIDED, ENDINGS, EVENTS, INCIDENT_CHANCE, PAIRS, PLACES, WILD_CHANCE, fits, timesOf, weathersOf } from './places.js';
 import { makeRide, problemsOf, random } from './story.js';
 
-/** So many other videos come before the same ending returns: 7 or 8, by chance. */
-export const ENDING_GAP = [7, 8];
+/** So many other videos come before the same ending returns: 12 or 20, by chance. */
+export const ENDING_GAP = [12, 20];
 const PLACE_GAP = 3;
-/** Seconds of the whole video, the black part included. */
-const SHORTEST = 50;
-const LONGEST = 57; // the opening title adds 3 to 4 seconds
+/**
+ * Seconds of plain riding, in which nothing happens: before the first dangerous moment, between two of them,
+ * before the last accident, and in a ride without any. The video becomes as long as it needs to be.
+ */
+export const QUIET = { first: [9, 18], between: [14, 24], last: [13, 24], alone: [24, 38] };
+/** Plain riding before and after an ordinary moment, such as overtaking a van, at least. */
+const BREATH = 4;
+const TRIES = 600;
 
 const lastUse = (history, key, value) => {
   for (let i = history.length - 1; i >= 0; i--) if (history[i][key] === value) return history.length - 1 - i;
   return Infinity;
 };
-export function possibleEvents(ending, road, place) {
-  return Object.keys(EVENTS).filter((e) => EVENTS[e].roads.includes(road) && (!EVENTS[e].land || EVENTS[e].land.includes(PLACES[place].land)) && !EVENTS[e].notWith?.includes(ending));
+/** What can happen on the way: it must suit the road, the land, the time and the weather, and it is never the last accident itself. */
+export function possibleEvents(ending, road, place, time, weather) {
+  return Object.keys(EVENTS).filter((k) => {
+    const e = EVENTS[k];
+    return e.roads.includes(road) && (!e.land || e.land.includes(PLACES[place].land)) && (!e.at || e.at.includes(place)) && (!e.times || !time || e.times.includes(time)) && (!e.weathers || !weather || e.weathers.includes(weather))
+      && !e.notWith?.includes(ending) && e.like !== ending && !(e.group === 'weather' && ENDINGS[ending].group === 'weather');
+  });
+}
+/** Two incidents that feel the same must not follow each other, and one ride has only one change of weather. */
+const varied = (events, ending) => {
+  const groups = events.map((e) => (EVENTS[e].scare ? EVENTS[e].group : null)).filter(Boolean);
+  const likes = events.map((e) => EVENTS[e].like).filter(Boolean);
+  return new Set(likes).size === likes.length && groups.filter((g) => g === 'weather').length < 2 && [...groups, ENDINGS[ending].group].every((g, i, all) => !g || g !== all[i - 1]);
+};
+
+/** How long the plain riding is before each event, and before the last accident. */
+export function pace(events, rnd) {
+  const pauses = [];
+  const big = (i) => i === events.length || EVENTS[events[i]].scare;
+  const alone = !events.some((e) => EVENTS[e].scare);
+  for (let i = 0, from = 0; i <= events.length; i++) {
+    if (!big(i)) continue;
+    // one quiet stretch; the ordinary moments in it divide it into parts
+    const [low, high] = alone ? QUIET.alone : i === events.length ? QUIET.last : from === 0 ? QUIET.first : QUIET.between;
+    const parts = Array.from({ length: i - from + 1 }, () => 0.6 + 0.8 * rnd());
+    const sum = parts.reduce((x, y) => x + y);
+    const time = low + (high - low) * rnd();
+    pauses.push(...parts.map((p) => Math.round(Math.max(BREATH, (time * p) / sum) * 10) / 10));
+    from = i + 1;
+  }
+  return pauses;
 }
 
 /** The same ride again, drawn with today's program. Only when it no longer works well, chance decides anew. */
 export function remakePlan(old, rnd = Math.random) {
-  const { twist = ENDINGS[old.ending]?.twists[0], ending, place, road, time, weather, events, seed } = old;
+  const { ending, place, road, time, weather, seed } = old;
+  // rides from before the quiet stretches keep two dangerous moments and no more than one loud one
+  let [scares, wild] = [0, 0];
+  // and what does not belong in this place, time or weather is left out
+  const suits = PAIRS.includes(`${ending}|${place}`) ? possibleEvents(ending, road, place, time, weather) : [];
+  const kept = old.events.filter((e) => suits.includes(e));
+  const events = old.pauses ? kept : kept.filter((e) => (EVENTS[e]?.scare ? ++scares <= 2 : EVENTS[e]?.wild ? ++wild <= 1 : true));
+  // older videos had their own versions in which the rider gets through
+  const outcome = old.outcome ?? (old.twist === 'survive' ? 'avoid' : 'crash');
+  const twist = outcome === 'avoid' ? ENDINGS[ending]?.twists[0] : old.twist ?? ENDINGS[ending]?.twists[0];
   if (!PAIRS.includes(`${ending}|${place}`)) throw new Error('This ending or place does not exist any more.');
-  const known = ENDINGS[ending].twists.includes(twist) && events.every((e) => possibleEvents(ending, road, place).includes(e));
+  if (!timesOf(ENDINGS[ending], PLACES[place]).includes(time) || !weathersOf(ENDINGS[ending], PLACES[place]).includes(weather)) return makePlan([], { ending, place, outcome });
+  const known = ENDINGS[ending].twists.includes(twist) && events.every((e) => EVENTS[e]);
   for (let i = 0; known && i < 200; i++) {
-    const plan = { twist, seed: i ? Math.floor(rnd() * 2 ** 31) : seed, ending, place, road, time, weather, events };
+    const plan = { twist, outcome, seed: i ? Math.floor(rnd() * 2 ** 31) : seed, ending, place, road, time, weather, events, pauses: old.pauses && kept.length === old.events.length ? old.pauses : pace(events, rnd) };
     if (!problemsOf(makeRide(plan)).length) return plan;
   }
-  return makePlan([], { ending, place, time, weather });
+  return makePlan([], { ending, place, time, weather, outcome });
 }
 
 /** `choice` may fix the ending, place, time, weather or song; everything else is chosen here. */
@@ -36,8 +80,8 @@ export function makePlan(history, choice = {}, seed = Math.floor(Math.random() *
   if (choice.ending && choice.place && !fits(choice.ending, choice.place)) throw new Error(`"${ENDINGS[choice.ending].name}" does not fit "${PLACES[choice.place].name}".`);
   const used = new Set(history.map((h) => `${h.ending}|${h.place}`));
   let pairs = PAIRS.map((p) => p.split('|')).filter(([e, p]) => (!choice.ending || e === choice.ending) && (!choice.place || p === choice.place));
-  if (choice.weather || choice.time) pairs = pairs.filter(([, p]) => (!choice.time || PLACES[p].times.includes(choice.time)) && (!choice.weather || PLACES[p].weathers.includes(choice.weather)));
-  if (!pairs.length) throw new Error('No place has this time and weather. Choose another one, or leave it on "Surprise me".');
+  if (choice.weather || choice.time) pairs = pairs.filter(([e, p]) => (!choice.time || timesOf(ENDINGS[e], PLACES[p]).includes(choice.time)) && (!choice.weather || weathersOf(ENDINGS[e], PLACES[p]).includes(choice.weather)));
+  if (!pairs.length) throw new Error('This does not go together with the chosen time and weather. Choose another one, or leave it on "Surprise me".');
   // the last video with this ending: when it returns, it must look different
   const before = (e) => history.findLast((h) => h.ending === e);
   const gap = pick(ENDING_GAP);
@@ -64,37 +108,46 @@ export function makePlan(history, choice = {}, seed = Math.floor(Math.random() *
   const [ending, place] = pick(list);
   const recent = history.slice(-4);
   const roads = PLACES[place].roads.filter((r) => ENDINGS[ending].roads.includes(r));
-  for (let i = 0; i < 400; i++) {
+  const [times, weathers] = [timesOf(ENDINGS[ending], PLACES[place]), weathersOf(ENDINGS[ending], PLACES[place])];
+  // separate draws: how many incidents, and how the last accident ends
+  let luck = rnd() * 100;
+  const incidents = Math.max(0, INCIDENT_CHANCE.findIndex((p) => (luck -= p) < 0));
+  const outcome = choice.outcome ?? (rnd() < AVOIDED ? 'avoid' : 'crash');
+  const loud = rnd() < WILD_CHANCE;
+  for (let i = 0; i < TRIES; i++) {
     const road = pick(roads);
-    const pool = possibleEvents(ending, road, place);
     // the version of this ending that was not shown for the longest time
-    const shown = history.filter((h) => h.ending === ending).map((h) => h.twist);
+    const shown = history.filter((h) => h.ending === ending && h.outcome !== 'avoid').map((h) => h.twist);
     const old = (w) => shown.lastIndexOf(w);
     const fresh = [...ENDINGS[ending].twists].sort((a, b) => old(a) - old(b));
     const twist = pick(fresh.filter((w) => old(w) === old(fresh[0])));
-    const base = { twist, seed: Math.floor(rnd() * 2 ** 31), ending, place, road, time: choice.time ?? pick(PLACES[place].times), weather: choice.weather ?? pick(PLACES[place].weathers) };
-    // another time of day or weather than the last time, if the place has one and it was not chosen on the page
+    const base = { twist, outcome, seed: Math.floor(rnd() * 2 ** 31), ending, place, road, time: choice.time ?? pick(times), weather: choice.weather ?? pick(weathers) };
+    // another time of day or weather than the last time, if there is one and it was not chosen on the page
     const last = before(ending);
-    if (last && last.time === base.time && last.weather === base.weather && ((!choice.time && PLACES[place].times.length > 1) || (!choice.weather && PLACES[place].weathers.length > 1))) continue;
-    // any events in any order; one that was not shown for a long time has a better chance
+    if (last && last.time === base.time && last.weather === base.weather && ((!choice.time && times.length > 1) || (!choice.weather && weathers.length > 1))) continue;
+    const pool = possibleEvents(ending, road, place, base.time, base.weather);
+    // one that was not shown for a long time has a better chance
     const age = (e) => Math.min(6, 1 + [...history].reverse().findIndex((h) => h.events?.includes(e)) || 6);
     const draw = (list) => {
       let r = rnd() * list.reduce((sum, e) => sum + age(e), 0);
       return list.find((e) => (r -= age(e)) < 0) ?? list.at(-1);
     };
-    const events = [draw(pool.filter((e) => EVENTS[e].wild))];
-    // most rides also get a false alarm, but not all of them, so that nobody can be sure
-    if (rnd() < 0.8) events.splice(rnd() < 0.5 ? 0 : 1, 0, draw(pool.filter((e) => EVENTS[e].scare && !events.includes(e))));
-    while (events.length < 3 || (makeRide({ ...base, events }).end < SHORTEST && events.length < pool.length)) events.splice(Math.floor(rnd() * (events.length + 1)), 0, draw(pool.filter((q) => !events.includes(q))));
-    // some night roads have few events: a second overtake, not right after the first one
-    if (makeRide({ ...base, events }).end < SHORTEST) {
-      const first = events.indexOf('overtake');
-      events.splice(first < events.length / 2 ? events.length : 0, 0, 'overtake');
+    const events = [];
+    while (events.length < incidents) {
+      const free = pool.filter((e) => EVENTS[e].scare && varied([...events, e], ending));
+      if (!free.length) break;
+      events.push(draw(free));
     }
-    if (recent.some((h) => h.events?.join() === events.join())) continue;
-    const plan = { ...base, events };
-    const ride = makeRide(plan);
-    if (ride.end >= SHORTEST && ride.end <= LONGEST && !problemsOf(ride).length) return plan;
+    if (events.length < incidents) continue;
+    // ordinary moments of a ride, one or two in the whole video, anywhere between the incidents
+    const moments = (rnd() < 0.5 ? 1 : 2) + (incidents ? 0 : 1);
+    for (let j = 0; j < moments; j++) {
+      const free = pool.filter((e) => !EVENTS[e].scare && !events.includes(e) && !!EVENTS[e].wild === (loud && j === 0));
+      if (free.length) events.splice(Math.floor(rnd() * (events.length + 1)), 0, draw(free));
+    }
+    if (events.length && recent.some((h) => h.events?.join() === events.join())) continue;
+    const plan = { ...base, events, pauses: pace(events, rnd) };
+    if (!problemsOf(makeRide(plan)).length) return plan;
   }
   throw new Error(`Could not build a good ride for "${ENDINGS[ending].name}" in "${PLACES[place].name}".`);
 }

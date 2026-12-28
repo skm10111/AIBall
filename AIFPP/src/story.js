@@ -1,13 +1,14 @@
 // Turns a plan (place, ending, events, seed) into a ride: where everything is at each second.
 // Units: seconds, metres, km/h. "s" is the distance along the road, "x" is sideways
 // (0 = the line between the two lanes, + = right). The same plan always gives the same ride.
-import { ENDINGS, PLACES } from './places.js';
+import { makeIncidents } from './incidents.js';
+import { ENDINGS, EVENTS, INCIDENTS, PLACES } from './places.js';
 
 export const FPS = 30;
 export const LANE = 1.9;
 /** Rear and front of each vehicle, measured from its own origin. */
-export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], doe: [-0.9, 0.9], racer: [-2.1, 2.1], superbike: [-1, 1], loco: [-8.5, 8.5], wagon: [-8, 8] };
-export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, doe: 0.3, racer: 0.86, superbike: 0.35, loco: 1.5, wagon: 1.45 };
+export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], doe: [-0.9, 0.9], racer: [-2.1, 2.1], superbike: [-1, 1], loco: [-8.5, 8.5], wagon: [-8, 8], box: [-0.4, 0.4], log: [-0.24, 0.24], ball: [-0.12, 0.12], person: [-0.25, 0.25], dog: [-0.45, 0.45], cow: [-1.15, 1.15], trunk: [-0.35, 0.35], branch: [-0.3, 0.3], barrier: [-0.12, 0.12], heap: [-4.2, 4.2] };
+export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, doe: 0.3, racer: 0.86, superbike: 0.35, loco: 1.5, wagon: 1.45, box: 0.42, log: 1.75, ball: 0.12, person: 0.25, dog: 0.15, cow: 0.36, trunk: 3.7, branch: 1.5, barrier: 1.6, heap: 7.5 };
 /** Sideways place of the railway where the bike races the train. */
 const RAILS = 19.2;
 const soft = (a, b, x) => {
@@ -16,6 +17,9 @@ const soft = (a, b, x) => {
 };
 /** Height of the ground beside the road, compared with the road. */
 export const shoulder = (x) => -0.015 - 0.125 * Math.min(1, Math.max(0, (Math.abs(x) - 4.1) / 2.5));
+
+/** Is this place kept free for a scene: a crossing, a drive, a hole, a bridge? x: metres from the middle of the road. */
+export const cleared = (ride, s, x) => ride.open.some((o) => Math.abs(s - o.s) < o.half && (x > 0 || o.left));
 
 /** A wall beside the road in front of a side road: sideways place, end before the side road, length. */
 export const WALL = { x: 7.9, gap: 2.3, length: 130 };
@@ -116,7 +120,9 @@ export function makeRide(plan) {
   const actors = [];
   const cues = [];
   const blinks = [];
-  const ride = { plan, place, wide, wet, actors, cues, blinks, tunnel: null, sideRoad: null, bend: null, lowFuel: 1e9, lightsOff: null, drop: null, calm: [], straights: [], radars: [], trail: null, rail: null, jump: null, tumble: null, flicker: null, after: null };
+  const ride = { plan, place, wide, wet, actors, cues, blinks, tunnel: null, sideRoad: null, bend: null, lowFuel: 1e9, lightsOff: null, drop: null, calm: [], straights: [], radars: [], trail: null, rail: null, jump: null, tumble: null, flicker: null, after: null,
+    // used by the scenes in incidents.js
+    patches: [], holes: [], bridges: [], crossings: [], things: [], open: [], space: [], hops: [], veils: [], puffs: [], glare: [], lamp: [], glareFrom: null };
   const pin = (t) => Object.entries(rest).forEach(([name, v]) => keys[name].push([t, v]));
   // its own random numbers, so that the rest of the ride stays as it is
   const mood = random(plan.seed ^ 0x51ed27);
@@ -203,6 +209,8 @@ export function makeRide(plan) {
       for (let i = 0; i < 3; i++) cue('fuel-beep', a - 0.35 + i * 0.7);
     }
   };
+
+  const scenes = makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue, add, ahead, lookAway, rr, pick });
 
   // ---------------------------------------------------------------- the start
   keys.speed.push([0, 0], [2.6, 0], [5, c * 0.5], [5.4, c * 0.52], [7.6, c * 0.85], [9.3, c]);
@@ -478,7 +486,8 @@ export function makeRide(plan) {
 
   // ---------------------------------------------------------------- endings; each returns the second of the hit
   // Every ending has its own surprise. `twist` is the version of it that this video shows.
-  const twist = plan.twist ?? ENDINGS[plan.ending].twists[0];
+  const avoid = plan.outcome === 'avoid';
+  const twist = avoid ? 'survive' : plan.twist ?? ENDINGS[plan.ending].twists[0];
   /** The danger is over: back into the lane, calm down, ride on, and the picture fades. */
   const rideOn = (m) => {
     at('speed', m, [[0.5, c * 0.6], [2.2, c * 0.62], [5, c * 0.85], [8, c * 0.85]]);
@@ -514,6 +523,7 @@ export function makeRide(plan) {
     },
     // the truck hides the car until the bike pulls out; the rider still tries to get back in
     'truck-car'(t0) {
+      if (twist === 'survive') return endings.safe(t0);
       const last = 8.6 + rr(0, 0.8);
       const hit = t0 + last + 1.3;
       behindTruck(t0, last);
@@ -595,26 +605,33 @@ export function makeRide(plan) {
       const hit = t0 + 10.4 + rr(0, 1);
       ride.tunnelTime = [t0 + 1.4, hit + 14];
       ride.lightsOff = { from: t0 + 5.2, to: t0 + 7 };
-      add('truck', { last: true, unlit: true, s: (r) => () => r.bikeS(hit) + 1.7, x: () => 1.95, on: [t0 + 6.6, hit + 1] });
-      at('speed', t0, [[6.2, c], [8.2, c * 0.85], [hit - t0 - 0.35, c * 0.88], [hit - t0, c * 0.7]]);
+      const saved = twist === 'survive';
+      add('truck', { last: !saved, unlit: true, s: (r) => () => r.bikeS(hit) + 1.7, x: () => 1.95, on: [t0 + 6.6, hit + (saved ? 3 : 1)] });
+      at('speed', t0, [[6.2, c], [8.2, c * 0.85], [hit - t0 - (saved ? 0.95 : 0.35), c * 0.88], [hit - t0, c * 0.7]]);
       at('pitch', t0, [[5, -0.17], [5.6, 0], [6.5, 0], [7.1, -0.17]]);
-      lookAway(hit - 0.55, 1.7, 'fuel');
+      lookAway(hit - (saved ? 1.15 : 0.55), 1.7, 'fuel');
       cue('beep', t0 + 3, { gain: -8, echo: true });
       for (let i = 0; i < 6; i++) cue('lamp-off', t0 + 5.2 + i * 0.32, { gain: -7 + i * 1.3, echo: true });
       ride.calm.push([t0 + 5.2, hit]);
-      cue('skid-short', hit - 0.35);
+      cue('skid-short', hit - (saved ? 0.9 : 0.35));
+      if (saved) {
+        at('x', hit, [[-0.95, LANE], [-0.1, -0.95], [0.8, -0.95]]);
+        return rideOn(hit + 0.9);
+      }
       return hit;
     },
     // nothing announces it: a quiet road, a standing truck, and a car out of the wall beside it
     'side-road'(t0) {
       const hit = t0 + 6.2 + rr(0, 1.2);
+      const saved = twist === 'survive';
       ride.sideRoadTime = { hit, offset: 2.4 };
       add('truck', { parked: true, s: (r) => () => r.bikeS(hit) + 2.4 - 15.2, x: () => 5.95, on: [t0 - 8, hit + 1] });
-      add('car', { last: true, shock: true, side: true, bright: true, turn: Math.PI / 2, s: (r) => () => r.bikeS(hit) + 2.4, x: (t) => 1.5 + (hit - t) * 11, on: [hit - 4, hit + 1] });
+      add('car', { last: !saved, shock: true, side: true, bright: true, turn: Math.PI / 2, s: (r) => () => r.bikeS(hit) + (saved ? 0.6 : 2.4), x: saved ? curve([[hit - 4, 46], [hit - 0.75, 9.8], [hit + 0.1, 4.1], [hit + 0.5, 3.9]]) : (t) => 1.5 + (hit - t) * 11, on: [hit - 4, hit + (saved ? 4 : 1)] });
       at('speed', t0, [[hit - t0 - 0.35, c], [hit - t0, c * 0.86]]);
-      at('x', t0, [[hit - t0 - 2.4, LANE], [hit - t0 - 1.2, 1.2], [hit - t0 - 0.4, 1.1], [hit - t0, 0.1]]);
+      at('x', t0, [[hit - t0 - 2.4, LANE], [hit - t0 - 1.2, 1.2], [hit - t0 - (saved ? 0.75 : 0.4), 1.1], [hit - t0, saved ? -0.9 : 0.1]]);
       cue('horn-front', hit - 0.4, { gain: -3 });
       cue('skid-short', hit - 0.38);
+      if (saved) return rideOn(hit + 0.5);
       return hit;
     },
     // one deer jumps, and we get around it. second: another one was behind it
@@ -673,6 +690,22 @@ export function makeRide(plan) {
     },
     // too fast into a bend: full brakes, bars turned, tyres slide, and it is still not enough
     'off-hill'(t0) {
+      if (twist === 'survive') {
+        // full brakes in time: to the very edge, and around
+        const bend = t0 + 5.8 + rr(0, 0.8);
+        ride.bendTime = bend;
+        at('speed', bend, [[-3.4, c], [-1, c * 1.18], [0.1, c * 1.18], [1.5, c * 0.55], [3.4, c * 0.5]]);
+        at('x', bend, [[0.2, LANE], [1.5, 4.5], [2.3, 4.6], [4.2, LANE]]);
+        at('panic', bend, [[0.15, 0], [0.4, 0.9], [1.6, 0.8], [2.6, 0]]);
+        head(bend, [[-0.3, { yaw: 0.28 }], [2.6, {}]]);
+        cue('skid-long', bend + 0.2, { length: 1.5, gain: 2 });
+        cue('stones', bend + 1.4, { length: 1, gain: -4 });
+        ride.calm.push([bend + 0.1, bend + 2.8]);
+        ride.survived = true;
+        at('speed', bend, [[8, c * 0.8]]);
+        ride.fade = [bend + 6, bend + 7.8];
+        return bend + 7.8;
+      }
       const view = twist === 'view';
       const go = t0 + 5.8 + rr(0, 0.8); // the bend begins
       const speed = [[-3.4, c], [-1, c * 1.22], [0.25, c * 1.22], [1.2, c * 0.86], [2.4, c * 0.52], [4, c * 0.42]];
@@ -707,13 +740,14 @@ export function makeRide(plan) {
       const color = pick([0xc99a12, 0xb8321f, 0x1f6f8f]);
       const out = t0 + 11.4;
       const hit = t0 + 15.6;
+      const saved = twist === 'survive';
       add('car', {
-        last: true, fromBehind: true, bright: true, color,
-        s: ahead(t0, [[-3, -80], [0, -28], [2.6, -1.2], [4.2, 2.4], [6, 0.6], [7.6, -7.5], [9, -11.5], [out - t0 + 1.4, -12.5], [hit - t0 - 1.35, -11.5], [hit - t0, -3.5], [hit - t0 + 1, -3.2]], 0.3, 1.7),
-        x: curve([[t0 - 0.5, LANE], [t0 + 0.9, -1.75], [t0 + 7.9, -1.75], [t0 + 9.2, LANE], [hit - 2.5, LANE], [hit - 0.6, 2.75]]),
-        on: [t0 - 3, hit + 1],
+        last: !saved, fromBehind: true, bright: true, color,
+        s: ahead(t0, [[-3, -80], [0, -28], [2.6, -1.2], [4.2, 2.4], [6, 0.6], [7.6, -7.5], [9, -11.5], [out - t0 + 1.4, -12.5], [hit - t0 - 1.35, -11.5], [hit - t0, saved ? -4.6 : -3.5], ...(saved ? [[hit - t0 + 1, 2], [hit - t0 + 2.6, 18], [hit - t0 + 5, 60]] : [[hit - t0 + 1, -3.2]])], 0.3, 1.7),
+        x: curve([[t0 - 0.5, LANE], [t0 + 0.9, -1.75], [t0 + 7.9, -1.75], [t0 + 9.2, LANE], ...(saved ? [[hit - 1.3, LANE], [hit - 0.1, -1.75]] : [[hit - 2.5, LANE], [hit - 0.6, 2.75]])]),
+        on: [t0 - 3, hit + (saved ? 7 : 1)],
       });
-      add('truck', { s: ahead(t0, [[0, 330], [5, 220], [9, 64], [11, 19], [12.2, 10.5], [13.3, 7.5], [hit - t0, 7], [hit - t0 + 2, 7]]), x: () => 2.1, on: [t0, hit + 1] });
+      add('truck', { s: ahead(t0, [[0, 330], [5, 220], [9, 64], [11, 19], [12.2, 10.5], [13.3, 7.5], [hit - t0, 7], [hit - t0 + 2, saved ? 9 : 7], ...(saved ? [[hit - t0 + 7, 40]] : [])]), x: () => 2.1, on: [t0, hit + (saved ? 9 : 1)] });
       const meet = out + 2.2;
       add('car', { dir: -1, bright: true, s: oncoming(meet, 21), x: () => -2, on: [meet - 7, meet + 3] });
       at('speed', t0, [[0, c], [3, c], [4.4, c + 12], [7.4, c + 26], [9.6, c + 22], [11.4, c * 0.92], [12.2, c * 0.88], [13.4, c * 0.72], [hit - t0, c * 0.7]]);
@@ -726,6 +760,10 @@ export function makeRide(plan) {
       cue('skid-long', hit - 1.2, { length: 1.2, gain: 2 });
       cue('horn-front', hit - 0.7, { gain: -7 });
       ride.calm.push([out + 2.6, hit]);
+      if (saved) {
+        head(hit, [[0.1, {}]], { yaw: -0.443, pitch: -0.185, zoom: 3 });
+        return rideOn(hit + 0.6);
+      }
       return hit;
     },
     // a truck comes over the middle. hit: it takes the whole road. second: we get behind it, and a car follows it
@@ -757,6 +795,12 @@ export function makeRide(plan) {
     // fall: through the gap, but the bars begin to shake and the bike goes down. squeeze: the gap closes
     'between-trucks'(t0) {
       const m = t0 + 5.6 + rr(0, 0.8);
+      if (twist === 'survive') {
+        const end = t0 + events['truck-gap'](t0);
+        cue('side-swipe', t0 + 4.6, { gain: -3 });
+        pin(end);
+        return goOn(end);
+      }
       const squeeze = twist === 'squeeze';
       betweenTrucks(m, squeeze);
       if (squeeze) {
@@ -784,17 +828,18 @@ export function makeRide(plan) {
     // off the road to race the train. cross: in front of it, too late. slip: the loose stones win.
     // the hit itself is not shown: the picture is black and only the sound goes on
     train(t0) {
+      const saved = twist === 'survive';
       const slip = twist === 'slip';
       const hit = t0 + (slip ? 11.6 : 12.4) + rr(0, 0.6);
       const beside = RAILS - 4.6;
-      ride.trailTime = [t0 + 1, hit + 3];
+      ride.trailTime = [t0 + 1, hit + (saved ? 7 : 3)];
       ride.railTime = t0;
       const v = (c + 13) / 3.6;
       const front = slip ? 6 : -1.4;
       for (let i = 0; i < 8; i++) {
         const kind = i ? 'wagon' : 'loco';
         const back = i ? 17 + 0.9 + 8 + (i - 1) * 16.9 : 8.5;
-        const spec = { last: true, onRails: true, bright: true, color: 0, s: (r) => (t) => r.bikeS(hit) + front - back - (hit - t) * v, y: () => 0.34, on: [t0 - 9, hit + 1] };
+        const spec = { last: !saved, onRails: true, bright: true, color: 0, s: (r) => (t) => r.bikeS(hit) + front - back - (hit - t) * v, y: () => 0.34, on: [t0 - 9, hit + (saved ? 8 : 1)] };
         spec.x = (t) => ride.rail.x(spec.s(t));
         add(kind, spec);
         // add() copies the values, and x needs the finished s of the copy
@@ -811,6 +856,17 @@ export function makeRide(plan) {
       cue('train-horn', t0 + 5.9, { length: 1.1, gain: -3 });
       cue('train-horn', hit - 1.5, { length: 1.5, gain: 2 });
       ride.calm.push([hit - 1.4, hit]);
+      if (saved) {
+        // the rider gives up in the last second, and the whole train goes past
+        at('x', hit, [[0.4, beside - 1.6], [7, beside - 2.4]]);
+        at('speed', hit, [[0.6, c * 0.45], [3, c * 0.4], [7, c * 0.42]]);
+        head(hit, [[-1.2, { yaw: -0.4 }], [2.4, {}]]);
+        at('rough', hit, [[1, 0.5], [6.5, 0.4]]);
+        cue('skid-long', hit - 0.9, { length: 1.3 });
+        ride.survived = true;
+        ride.fade = [hit + 4.8, hit + 6.6];
+        return hit + 6.6;
+      }
       if (slip) {
         ride.tumble = { from: hit - 1.15, to: hit };
         at('x', hit, [[-1.6, beside + 0.3], [-1.35, beside - 0.2], [-1.1, beside + 0.3], [0, RAILS - 1.9], [0.3, RAILS - 1.2]]);
@@ -853,19 +909,61 @@ export function makeRide(plan) {
   };
 
   // ---------------------------------------------------------------- put it together
-  let t = 8.2;
+  /**
+   * Nothing special for `len` seconds: the main part of every video. The speed breathes a little, the bike moves
+   * softly in its lane, the eyes go to the land now and then, and other people are on the road too.
+   */
+  const cruise = (t0, len, shaken) => {
+    const end = t0 + len;
+    // after a fright the rider goes on slowly for a while
+    if (shaken && len > 7) at('speed', t0, [[2.4, c * 0.84], [4.4, c * 0.85]]);
+    for (let q = t0 + (shaken ? 8 : 3.5); q < end - 3; q += rr(3.5, 6)) at('speed', q, [[0, c * rr(0.91, 1.04)]]);
+    for (let q = t0 + rr(2, 3.5); q < end - 2.5; q += rr(2.8, 4.6)) at('x', q, [[0, LANE + rr(-0.28, 0.24)]]);
+    for (let q = t0 + rr(1.5, 5); q < end - 6; q += rr(9, 15)) {
+      const side = ['cliff', 'coast'].includes(place.land) ? (rnd() < 0.8 ? 1 : -1) : pick([-1, 1]);
+      head(q, [[0, { yaw: -side * rr(0.3, 0.75), pitch: rr(-0.12, -0.03), zoom: rr(1, 1.12) }, true], [rr(2.4, 3.4), {}, true]]);
+    }
+    // cars that come towards us and simply go past; the wide road has its own traffic
+    if (!wide) for (let m = t0 + rr(3.5, 7); m < end - 5; m += rr(4.5, 10)) {
+      const kind = pick(['car', 'car', 'car', 'van', 'truck']);
+      add(kind, { dir: -1, quiet: true, s: oncoming(m, kind === 'truck' ? 18 : rr(19, 23)), x: () => -2.05, on: [m - 8, m + 3] });
+      cue(kind === 'truck' ? 'truck-pass' : 'car-pass', m - 2.6, { gain: -6 });
+    }
+    return end;
+  };
+  let t = plan.pauses ? 9.6 : 8.2;
   pin(9.4);
-  for (const name of plan.events) {
+  ride.marks = []; // what happens when, for the checks
+  let shaken = false;
+  plan.events.forEach((name, i) => {
+    if (plan.pauses) {
+      pin(t);
+      t = cruise(t, plan.pauses[i], shaken);
+    }
     const start = t;
     if (start > 9.4) pin(start);
-    t += events[name](start);
+    t += INCIDENTS[name] ? scenes[name](start, false) : events[name](start);
+    ride.marks.push({ name, from: start, to: t });
+    shaken = !!EVENTS[name].scare;
+  });
+  if (plan.pauses) {
+    pin(t);
+    t = cruise(t, plan.pauses.at(-1), shaken);
   }
   if (t > 9.4) pin(t);
-  const hit = Math.round(endings[plan.ending](t + 0.2) * FPS) / FPS;
+  const final = (t0) => {
+    if (!INCIDENTS[plan.ending]) return endings[plan.ending](t0);
+    if (!avoid) return scenes[plan.ending](t0, true);
+    const end = t0 + scenes[plan.ending](t0, false);
+    pin(end);
+    return goOn(end);
+  };
+  const hit = Math.round(final(Math.max(t, 9.6) + 0.2) * FPS) / FPS;
   ride.safe = !!ride.survived;
   ride.hit = hit;
   ride.endingAt = t;
   ride.end = hit + (ride.safe ? 2.2 : 6.4);
+  ride.incident = INCIDENTS[plan.ending] ? plan.ending : null;
   ride.shown = hit; // the pictures end here, then it is black
   if (plan.ending === 'animal' && !ride.safe) {
     // the rider lies on the road, opens the eyes, and the deer stands there and looks. Then it goes its way
@@ -894,6 +992,17 @@ export function makeRide(plan) {
   if (ride.tunnelTime) ride.tunnel = { from: ride.bikeS(ride.tunnelTime[0]), to: ride.bikeS(Math.min(ride.tunnelTime[1], hit)) + Math.max(0, ride.tunnelTime[1] - hit) * 20 };
   if (ride.sideRoadTime) ride.sideRoad = ride.bikeS(hit) + ride.sideRoadTime.offset;
   if (ride.bendTime) ride.bend = ride.bikeS(ride.bendTime);
+  // where the things of the scenes are, in metres along the road
+  for (const p of [...ride.patches, ...ride.holes, ...ride.bridges, ...ride.crossings, ...ride.things, ...ride.open, ...ride.hops]) p.s = ride.bikeS(p.at) + (p.off ?? 0);
+  ride.space = ride.space.map((q) => ride.bikeS(q));
+  /** How much of each kind of bad weather there is, 0 to 1. */
+  ride.veil = (q) => {
+    const now = {};
+    for (const w of ride.veils) now[w.kind] = Math.max(now[w.kind] ?? 0, soft(w.from, w.full, q) * (1 - soft(w.out, w.end, q)));
+    return now;
+  };
+  ride.glareAt = ride.glare.length ? curve(ride.glare) : () => 0;
+  ride.lampAt = ride.lamp.length ? curve(ride.lamp) : () => 1;
   /** How far the rider leans forward over the tank: 0 to 1, only when it is really fast. */
   ride.tuck = (q) => soft(c + 9, c + 30, ride.speedKmh(q)) * (1 - ride.panic(q));
   for (const r of ride.radars) {
@@ -957,7 +1066,7 @@ export function makeRide(plan) {
   const mix = (list, s) => list.reduce((sum, [l, p, a]) => sum + a * Math.sin(s / l + p), 0) / 1.6;
   const stretch = (from, to, s, soft = 60) => Math.min(1, Math.max(0, (s - from + soft) / soft)) * Math.min(1, Math.max(0, (to + soft - s) / soft));
   // endings that depend on what is hidden need a calmer road
-  const straight = { 'truck-car': 0.25, 'wrong-lane': 0.2, 'side-road': 0.15, 'dark-tunnel': 0.35, race: 0.35, safe: 0.3, 'truck-cross': 0.35, 'truck-side': 0.45, animal: 0.4, brake: 0.5, rocks: 0.45, 'off-hill': 0.2, 'between-trucks': 0.2, train: 0.2, quiet: 0.35 }[plan.ending];
+  const straight = { 'truck-car': 0.25, 'wrong-lane': 0.2, 'side-road': 0.15, 'dark-tunnel': 0.35, race: 0.35, safe: 0.3, 'truck-cross': 0.35, 'truck-side': 0.45, animal: 0.4, brake: 0.5, rocks: 0.45, 'off-hill': 0.2, 'between-trucks': 0.2, train: 0.2, quiet: 0.35 }[plan.ending] ?? 0.4;
   const s1 = ride.bikeS(t) - 20;
   const straights = ride.straights.map((q) => q.map(ride.bikeS));
   const X = [0];
@@ -992,11 +1101,18 @@ export function makeRide(plan) {
     if (flying(q)) return 0;
     const s = ride.bikeS(q);
     const small = Math.sin(s / 2.7) * 0.5 + Math.sin(s / 1.31 + 1) * 0.3 + Math.sin(s / 5.9 + 2) * 0.6;
-    return small * (0.007 * place.rough + 0.032 * ride.rough(q)) * Math.min(1, ride.speedKmh(q) / 30);
+    // holes and humps: down or up, and the springs swing after it
+    let kick = 0;
+    for (const { s: s0, high, long } of ride.hops) {
+      const u = s - s0;
+      if (u > 0 && u < long) kick += high * Math.sin((u / long) * Math.PI);
+      else if (u >= long && u < long + 26) kick -= high * 0.3 * Math.sin((u - long) / 2.2) * Math.exp(-(u - long) / 6);
+    }
+    return kick + small * (0.007 * place.rough + 0.032 * ride.rough(q)) * Math.min(1, ride.speedKmh(q) / 30);
   };
 
   // off the edge: the road turns left, the bike goes straight on
-  if (ride.bend !== null) {
+  if (ride.bend !== null && ride.drop) {
     const from = ride.bend + 6;
     const line = ride.roadX(from);
     const tilt = (ride.roadX(from + 1) - ride.roadX(from - 1)) / 2;
@@ -1010,7 +1126,7 @@ export function makeRide(plan) {
 
   // cars on the other carriageway of the wide road
   if (wide) {
-    const stop = plan.ending === 'truck-cross' ? hit - 3.5 : hit + 6;
+    const stop = plan.ending === 'truck-cross' ? (avoid ? t + 2 : hit - 3.5) : hit + 6;
     for (let m = rr(1.5, 3); m < stop; m += rr(1.6, 4)) {
       const kind = rnd() < 0.18 ? 'truck' : rnd() < 0.3 ? 'van' : 'car';
       add(kind, { dir: -1, ambient: true, s: oncoming(m, kind === 'truck' ? 21 : rr(24, 27)), x: () => (kind === 'truck' ? -15 : -11.1), on: [m - 8, m + 3] });
@@ -1030,7 +1146,7 @@ export function makeRide(plan) {
   // a fast car goes around the slower ones in front of it
   for (const a of actors.filter((q) => q.dodge)) {
     const own = a.x;
-    const slow = actors.filter((b) => b !== a && b.dir > 0 && b.kind !== 'racer' && !b.flash && !b.onRails && !b.side && !b.unlit && !b.crossing && !b.parked);
+    const slow = actors.filter((b) => b !== a && b.dir > 0 && b.kind !== 'racer' && !b.flash && !b.onRails && !b.side && !b.unlit && !b.crossing && !b.parked && b.kind !== 'dog');
     a.x = (q) => {
       const out = Math.max(0, ...slow.map((b) => (q < b.on[0] ? 0 : Math.min(1, Math.max(0, (34 - Math.abs(b.s(q) - a.s(q))) / 18)))));
       return own(q) + (-1.75 - own(q)) * out * out * (3 - 2 * out);
@@ -1052,7 +1168,7 @@ export function problemsOf(ride) {
     const x = ride.bikeX(t);
     const live = ride.actors.filter((a) => t >= a.on[0] && t <= a.on[1]);
     for (const a of live) {
-      if (a.kind === 'rock') continue;
+      if (['rock', 'ball'].includes(a.kind)) continue;
       const as = a.s(t);
       const v = (a.s(t + 0.01) - a.s(t - 0.01)) / 0.02;
       if (!a.side && !a.parked && !a.unlit && a.dir * v < -0.6) out.add(`${a.id} drives backwards at ${t.toFixed(0)} s`);
@@ -1065,13 +1181,13 @@ export function problemsOf(ride) {
       if (a.crossing) {
         const q = a.swing(t);
         const [dx, ds] = [x - a.x(t), s - as];
-        const lengthwise = dx * Math.sin(q) - ds * Math.cos(q);
+        const lengthwise = -a.dir * (dx * Math.sin(q) - ds * Math.cos(q));
         const sideways = Math.abs(dx * Math.cos(q) + ds * Math.sin(q));
         const [from, to] = LENGTH[a.kind];
         if (lengthwise > from - 1 && lengthwise < to + 1 && sideways < HALF[a.kind] + 0.4 && t < ride.hit - (a.last ? 0.2 : 0)) out.add(`${a.id} touches the bike at ${t.toFixed(1)} s, ${(ride.hit - t).toFixed(2)} s before the end`);
       } else if (along < 0 && side < (a.last ? 0 : 0.12) && t < ride.hit - (a.last ? 0.14 : 0)) out.add(`${a.id} touches the bike at ${t.toFixed(1)} s, ${(ride.hit - t).toFixed(2)} s before the end`);
       for (const b of live) {
-        if (b === a || b.kind === 'rock' || a.onRails || b.onRails || a.side || b.side || a.crossing || b.crossing || Math.abs(a.x(t) - b.x(t)) > (a.flash || b.flash ? HALF[a.kind] + HALF[b.kind] + 0.1 : 1.9)) continue;
+        if (b === a || ['rock', 'box', 'log'].includes(b.kind) || ['box', 'log'].includes(a.kind) || a.onRails || b.onRails || a.side || b.side || a.crossing || b.crossing || Math.abs(a.x(t) - b.x(t)) > (a.flash || b.flash ? HALF[a.kind] + HALF[b.kind] + 0.1 : 1.9)) continue;
         const p = LENGTH[a.kind].map((q) => as + q * a.dir);
         const q = LENGTH[b.kind].map((w) => b.s(t) + w * b.dir);
         const near = Math.max(Math.min(...p) - Math.max(...q), Math.min(...q) - Math.max(...p));
@@ -1082,7 +1198,7 @@ export function problemsOf(ride) {
   }
   const warn = Math.max(0, ...Object.values(seen));
   ride.warning = warn;
-  if (['truck-car', 'wrong-lane', 'side-road'].includes(ride.plan.ending) && (warn < 0.35 || warn > 1.25)) out.add(`the last car is visible for ${warn.toFixed(2)} s`);
+  if (!ride.safe && ['truck-car', 'wrong-lane', 'side-road'].includes(ride.plan.ending) && (warn < 0.35 || warn > 1.25)) out.add(`the last car is visible for ${warn.toFixed(2)} s`);
   return [...out];
 }
 /** The second in which an oncoming vehicle is beside the bike. */

@@ -114,7 +114,7 @@ const server = http.createServer(async (req, res) => {
       const history = readHistory().map((h) => ({ ...h, there: fs.existsSync(path.join(root, 'output', h.file)) }));
       return json(res, {
         job, history, computer: checkComputer(), powers: names(POWER), songs: songs(), pairs: PAIRS,
-        endings: names(ENDINGS), places: names(PLACES), events: names(EVENTS), times: TIMES, weathers: WEATHERS,
+        endings: names(ENDINGS), choices: Object.fromEntries(Object.entries(ENDINGS).filter(([, v]) => !v.retired).map(([k, v]) => [k, { times: v.times, weathers: v.weathers }])), places: names(PLACES), events: names(EVENTS), times: TIMES, weathers: WEATHERS,
         fits: Object.fromEntries(Object.entries(PLACES).map(([k, p]) => [k, { times: p.times, weathers: p.weathers }])),
       });
     }

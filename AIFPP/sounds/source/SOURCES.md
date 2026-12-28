@@ -1,12 +1,15 @@
 # Raw sounds used by the mixer
 
-All from the USC sound library on the Internet Archive, marked CC0: free to use, no credit needed.
+From the USC sound library on the Internet Archive, marked CC0: free to use, no credit needed. Only cows.flac is from somewhere else: a recording by Felix Blume, marked public domain on the Internet Archive.
 
 | File | Original |
 |---|---|
 | car-fast.flac | <https://archive.org/download/SSE_Library_VEHICLES/GENERIC%20BY/VEHBy_Large%20old%20car%20by%20medium%20speed%20on%20paved%20road_CS_USC.wav> |
 | car-pass.flac | <https://archive.org/download/SSE_Library_VEHICLES/GENERIC%20BY/VEHBy_Car%20by_CS_USC.wav> |
 | collapse.flac | <https://archive.org/download/SSE_Library_DESTRUCTION/COLLAPSE/DESTRClpse_Mine%20tunnel%20collapsing%3B%20wooden%20beams_CS_USC.wav> |
+| cows.flac | <https://archive.org/download/aporee_38610_44123/213915felixblumecowsmooinginastockyardinstjosephmissouriusa.mp3> |
+| dog-angry.flac | <https://archive.org/download/SSE_Library_ANIMALS/DOG/ANMLDog_Dog%20barking%20viciously_CS_USC.wav> |
+| dog-bark.flac | <https://archive.org/download/SSE_Library_ANIMALS/DOG/ANMLDog_Dog%20barking%20fast%3B%20calling%20attention%20to%20something_CS_USC.wav> |
 | gallop.flac | <https://archive.org/download/SSE_Library_ANIMALS/HORSE/ANMLHors_Foley%20horse%20gallops%20by%3B%20dirt_CS_USC.wav> |
 | rain.flac | <https://archive.org/download/SSE_Library_RAIN/INTERIOR/RAINInt_Rain%20on%20a%20flat%20roof_CS_USC.wav> |
 | roll-down.flac | <https://archive.org/download/SSE_Library_DESTRUCTION/CRASH%20%26%20DEBRIS/DESTRCrsh_Car%20rolls%20down%20hill%3B%20crashing%20all%20the%20way_CS_USC.wav> |

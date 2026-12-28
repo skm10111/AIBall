@@ -38,7 +38,8 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.append(renderer.domElement);
 
 const world = buildWorld(renderer, ride, look, await loadScans(look));
-const { scene, env, sun, backdrop, grass, cave, sky, water } = world;
+const { scene, env, sun, backdrop, grass, cave, sky, water, roadMat } = world;
+const dry = roadMat.roughness;
 if (world.skyline) backdrop.add(world.skyline);
 const weather = buildWeather(scene, ride, look);
 const particles = buildParticles(scene, ride, look);
@@ -99,7 +100,9 @@ function pose(t) {
   // off the road and in the air the bike follows its own way up and down
   const lift = T.lift(t);
   const up = v > 2 ? Math.atan((T.lift(t + 0.06) - T.lift(t - 0.06)) / (0.12 * v)) * 0.75 : 0;
-  const down = T.tumble ? smooth(T.tumble.from, T.tumble.from + 0.6, t) : 0;
+  // a fall to one side, or over the handlebar
+  const down = T.tumble && !T.tumble.over ? smooth(T.tumble.from, T.tumble.from + 0.5, t) : 0;
+  const over = T.tumble?.over ? smooth(T.tumble.from, T.tumble.from + 0.62, t) : 0;
   const tuck = T.tuck(t) * (1 - down);
   const climb = Math.atan(slope(T.roadY, s, 2)) + up;
   const brake = (T.speedKmh(t + 0.1) - T.speedKmh(t - 0.1)) / 3.6 / 0.2; // m/s²
@@ -107,7 +110,7 @@ function pose(t) {
   const buzz = running * (0.35 + v / 40) * (T.fade && t > T.fade[0] ? 0.8 : 1);
   const fall = T.fall(t);
   const air = T.drop ? smooth(T.drop.from, T.drop.from + 0.25, t) : 0;
-  return { s, v, x, tuck, down, lean: lean * (1 - air) + air * 0.32 * smooth(T.drop?.from ?? 0, T.hit, t), heading: air ? pathHeading : heading, climb: climb * (1 - air), fall, dive: Math.max(-0.05, Math.min(0.02, brake * 0.0045)), buzz, y: (EYE - 0.24 * tuck) * (1 - down) + 0.5 * down + lift + T.bump(t) * (1 - air) - fall + buzz * 0.007 * wobble(t, 1) - Math.abs(lean) * 0.12 };
+  return { s, v, x, tuck, down, over, way: T.tumble?.way ?? 1, lean: lean * (1 - air) + air * 0.32 * smooth(T.drop?.from ?? 0, T.hit, t), heading: air ? pathHeading : heading, climb: climb * (1 - air), fall, dive: Math.max(-0.05, Math.min(0.02, brake * 0.0045)), buzz, y: (EYE - 0.24 * tuck) * (1 - down) + 0.5 * down + 0.4 * Math.sin(over * Math.PI) - 0.75 * over ** 3 + lift + T.bump(t) * (1 - air) - fall + buzz * 0.007 * wobble(t, 1) - Math.abs(lean) * 0.12 };
 }
 function aim(camera, t) {
   const p = pose(t);
@@ -126,13 +129,19 @@ function aim(camera, t) {
   camera.position.set(T.roadX(p.s) + p.x, T.roadY(p.s) + p.y, -p.s);
   const gust = T.gust(t) + (plan.weather === 'wind' || plan.weather === 'storm' ? 0.22 * Math.sin(t * 0.9) * Math.sin(t * 2.3 + 1) : 0);
   const jolt = (T.bump(t + 0.03) - T.bump(t - 0.03)) * 0.7;
-  camera.rotation.set(T.headPitch(t) + 0.05 * p.tuck + p.climb + p.dive + jolt + p.buzz * 0.0022 * wobble(t, 5), p.heading + T.headYaw(t) + p.buzz * 0.0022 * wobble(t, 9), p.lean * 0.55 - 1.15 * p.down + gust * 0.05 + p.buzz * 0.0015 * wobble(t, 3));
+  camera.rotation.set(T.headPitch(t) + 0.05 * p.tuck + p.climb + p.dive + jolt - 0.72 * (p.over ?? 0) + p.buzz * 0.0022 * wobble(t, 5), p.heading + T.headYaw(t) + p.buzz * 0.0022 * wobble(t, 9), p.lean * 0.55 - 1.15 * p.down * p.way + 0.55 * p.over + gust * 0.05 + p.buzz * 0.0015 * wobble(t, 3));
   camera.updateMatrixWorld();
   return p;
 }
 function place(group, spec, t) {
   const s = spec.s(t);
   const x = spec.x(t);
+  if (spec.twist) {
+    const road = Math.abs(x) < 4.2 ? 0 : -0.1;
+    group.position.set(T.roadX(s) + x, T.roadY(s) + road + (spec.y?.(t) ?? 0), -s);
+    group.rotation.set(...spec.twist(t));
+    return;
+  }
   const turn = turnOf(spec, t);
   const hop = spec.hop ? Math.abs(Math.sin((spec.hop - t) * 4.2 + 0.7)) * 0.75 : 0;
   group.position.set(T.roadX(s) + x, T.roadY(s) + (spec.y ? spec.y(t) : hop), -s);
@@ -151,7 +160,7 @@ function place(group, spec, t) {
   // the body leans out a little when it changes direction quickly
   const sway = spec.kind === 'truck' ? 0 : Math.max(-0.05, Math.min(0.05, ((turnOf(spec, t + 0.08) - turnOf(spec, t - 0.08)) / 0.16) * 0.06)) * spec.dir;
   const climb = Math.atan(slope(T.roadY, s, 2));
-  group.rotation.set(spec.dir * climb, -Math.atan(slope(T.roadX, s)) - (spec.crossing ? 0 : turn * spec.dir) + (spec.dir < 0 ? Math.PI : 0) + (spec.swing ? spec.swing(t) : 0), spec.crossing ? -0.1 * smooth(T.hit - 1.2, T.hit, t) : sway);
+  group.rotation.set(spec.dir * climb, -Math.atan(slope(T.roadX, s)) - (spec.crossing ? 0 : turn * spec.dir) + (spec.dir < 0 ? Math.PI : 0) + (spec.swing ? spec.swing(t) : 0), spec.crossing && spec.kind === 'truck' ? -0.1 * smooth(T.hit - 1.2, T.hit, t) : sway);
 }
 
 // --- pictures: world, then the bike on top, then blur, glow and colour ---
@@ -178,14 +187,19 @@ blur.uniforms.world.value = worldTarget.texture;
 blur.uniforms.depth.value = worldTarget.depthTexture;
 blur.uniforms.bike.value = bikeTarget.texture;
 const grade = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, frame: { value: 0 }, fade: { value: 1 }, lids: { value: 1 }, danger: { value: 0 }, dark: { value: V(...mood.dark) }, bright: { value: V(...mood.bright) }, warm: { value: mood.warm }, colour: { value: mood.colour }, contrast: { value: mood.contrast }, lift: { value: mood.lift } },
+  uniforms: { tDiffuse: { value: null }, frame: { value: 0 }, fade: { value: 1 }, glare: { value: 0 }, glareAt: { value: new THREE.Vector2(0.6, 0.7) }, glareColor: { value: V(1, 0.93, 0.78) }, lids: { value: 1 }, danger: { value: 0 }, dark: { value: V(...mood.dark) }, bright: { value: V(...mood.bright) }, warm: { value: mood.warm }, colour: { value: mood.colour }, contrast: { value: mood.contrast }, lift: { value: mood.lift } },
   vertexShader: FLIP,
-  fragmentShader: `varying vec2 u;uniform sampler2D tDiffuse;uniform float frame,fade,lids;${NOISE}${GRADE}void main(){vec3 r=texture2D(tDiffuse,u).rgb;
+  fragmentShader: `varying vec2 u;uniform sampler2D tDiffuse;uniform float frame,fade,lids,glare;uniform vec2 glareAt;uniform vec3 glareColor;${NOISE}${GRADE}void main(){vec3 r=texture2D(tDiffuse,u).rgb;
   if(lids<1.){ // half open eyes see a soft picture
     float w=.026*(1.-lids)*(1.-lids),n0=h(gl_FragCoord.xy)*6.28;for(int i=0;i<20;i++){float a=float(i)*2.4+n0;r+=texture2D(tDiffuse,u+vec2(cos(a),sin(a)*.5625)*w*sqrt(float(i)/20.)).rgb;}r/=21.;}
+  if(glare>0.){ // the light fills the eye: a white middle, a veil over everything, rays
+    vec2 d=(u-glareAt)*vec2(.5625,1.);float l=length(d),a=atan(d.y,d.x);float ray=.5+.5*n(vec2(a*7.,2.))*n(vec2(a*19.,5.));
+    r=mix(r,vec3(max(r.r,max(r.g,r.b))),glare*.35)+glareColor*glare*(exp(-l*5.5)*1.6+.2+ray*.36*exp(-l*2.2));}
   vec3 c=graded(r);
   if(lids<1.){float x=(u.x-.5)*2.,edge=lids*lids*.5*(1.-.42*x*x)+lids*.3;float y=u.y-.5;c*=smoothstep(edge+.05,edge-.09,y+.02)*smoothstep(edge*.9+.05,edge*.9-.09,-y);if(lids<.01)c=vec3(0.);}
-vec2 q=u-.5;c*=1.-dot(q,q)*.55;c+=(h(floor(u*vec2(1080.,1920.))+frame*31.)-.5)*.026;gl_FragColor=vec4(c*fade,1.);}`,
+vec2 q=u-.5;c*=1.-dot(q,q)*.55;
+  c=mix(c,mix(vec3(1.),glareColor,.12),smoothstep(.55,.98,glare)); // at its strongest nothing else is left to see
+  c+=(h(floor(u*vec2(1080.,1920.))+frame*31.)-.5)*.026;gl_FragColor=vec4(c*fade,1.);}`,
 });
 const composer = new EffectComposer(renderer);
 composer.setPixelRatio(1);
@@ -232,15 +246,21 @@ function draw(t) {
   beam.position.copy(cam.position).add(V(0, -0.45, 0)).addScaledVector(ahead, 0.6);
   beam.target.position.copy(beam.position).addScaledVector(ahead, 20);
   beam.decay = dead > 0.5 ? 1.9 : 0.9;
-  beam.intensity = dead > 0.5 ? 44 : 78 * Math.max(headlight, deep * 0.25);
+  const veiled = world.hazards.update(t, cam.position);
+  const lampOn = T.lampAt(t);
+  beam.intensity = (dead > 0.5 ? 44 : 78 * Math.max(headlight, deep * 0.25, 0.35 * veiled)) * lampOn;
   if (lying(t)) beam.intensity *= 0.11; // the lamp of the fallen bike is close to the deer
   cave.eye.value.copy(beam.position);
   cave.aim.value.copy(ahead);
   if (water) water.time.value = t;
   world.offroad.update(t);
+  sun.intensity = look.power * (1 - 0.8 * veiled);
+  // a wet road shines
+  const rain = T.veil(t).rain ?? 0;
+  if (!look.wetRoad) roadMat.roughness = dry + (0.24 - dry) * rain;
   weather.update(t, cam.position, V(0, 0, -1).applyEuler(cam.rotation), cam.position.clone().sub(before.position).divideScalar(SHUTTER), flash);
 
-  particles.update(t, cam, beam.position, ahead, Math.min(1, headlight + deep * 0.25), flash);
+  particles.update(t, cam, beam.position, ahead, Math.min(1, headlight + deep * 0.25) * lampOn, flash);
 
   let slot = 0;
   const near = [...vehicles].sort((a, b) => Math.abs(a.spec.s(t) - p.s) - Math.abs(b.spec.s(t) - p.s));
@@ -257,7 +277,7 @@ function draw(t) {
       blur.uniforms.move.value[slot].copy(ghost.position).sub(group.position);
       const [back, front] = T.LENGTH[spec.kind];
       if (spec.kind === 'rock') blur.uniforms.reach.value[slot++].set(2.01, -2, 2);
-      else blur.uniforms.reach.value[slot++].set(spec.kind === 'truck' ? 1.55 : spec.onRails ? 1.8 : spec.kind === 'superbike' ? 0.6 : spec.kind === 'deer' || spec.kind === 'doe' ? 0.5 : HALF[spec.kind] + 0.22, -front - 0.4, -back + 0.4);
+      else blur.uniforms.reach.value[slot++].set(spec.kind === 'truck' ? 1.55 : spec.onRails ? 1.8 : spec.kind === 'superbike' ? 0.6 : spec.kind === 'deer' || spec.kind === 'doe' ? 0.5 : spec.kind === 'heap' ? 5.5 : HALF[spec.kind] + 0.22, spec.kind === 'heap' ? -9 : -front - 0.4, spec.kind === 'heap' ? 9 : -back + 0.4);
     }
     const s = spec.s(t);
     const shade = smooth(T.TUNNEL.from - 2, T.TUNNEL.from + 8, s) * (1 - smooth(T.TUNNEL.to - 8, T.TUNNEL.to + 2, s));
@@ -272,7 +292,9 @@ function draw(t) {
       holes.visible = !ring.visible;
     }
     const on = spec.brake && t > spec.brake[0] && t < spec.brake[1];
-    for (const m of brakes) m.emissiveIntensity = on ? 7 : 1.2;
+    // hazard lights, and the indicator of a car that turns
+    const flick = (spec.hazard || spec.blinks) && t % 0.8 < 0.42;
+    for (const m of brakes) m.emissiveIntensity = on || flick ? 9 : spec.parked ? 0.15 : 1.2;
   });
 
   // the bike
@@ -282,12 +304,12 @@ function draw(t) {
   rider.zoom = T.zoom(t) * (1 - 0.1 * p.tuck);
   rider.updateProjectionMatrix();
   rider.rotation.set(T.headPitch(t) + 0.05 * p.tuck - p.dive * 0.4, T.headYaw(t), 0);
-  group.rotation.z = -0.012 + p.lean * 0.45 - 0.3 * p.down;
+  group.rotation.z = -0.012 + p.lean * 0.45 - 0.3 * p.down * (p.way ?? 1);
   group.rotation.x = p.dive * 0.8;
   const shake = p.buzz * 0.0012;
   group.position.set(shake * wobble(t * 2.1, 2), shake * wobble(t * 2.7, 7) + 0.2 * p.tuck, -0.1 + 0.2 * p.tuck);
   const kick = Math.exp(-Math.max(0, t - 0.4) * 6) * (t > 0.4 ? 1 : 0);
-  group.position.y += kick * 0.006 * Math.sin(t * 60);
+  group.position.y += kick * 0.006 * Math.sin(t * 60) - 1.3 * (p.over ?? 0);
   // the hands: brakes when the bike slows down hard, bars with every move to the side
   const slowing = -(T.speedKmh(t + 0.12) - T.speedKmh(t - 0.04)) / 3.6 / 0.16;
   const panic = T.panic(t);
@@ -306,7 +328,7 @@ function draw(t) {
   bike.scene.environmentRotation.y = -(cam.rotation.y - T.headYaw(t));
   const local = SUN.clone().applyAxisAngle(V(0, 1, 0), -(cam.rotation.y - T.headYaw(t)));
   bike.sun.position.copy(local).multiplyScalar(8);
-  bike.sun.intensity = look.power * (1 - deep) + flash * 1.5;
+  bike.sun.intensity = look.power * (1 - deep) * (1 - 0.8 * veiled) + flash * 1.5;
   const phase = (((p.s - T.TUNNEL.from - 7) % LAMP_STEP) + LAMP_STEP) % LAMP_STEP;
   if (deep > 0) {
     lamp.position.set(1.6, 3.2, phase - LAMP_STEP / 2);
@@ -329,11 +351,11 @@ function draw(t) {
   rear.rotation.set(-p.climb * 1 - 0.02, p.heading + Math.PI, 0);
   renderer.setRenderTarget(bike.mirrorTarget);
   renderer.shadowMap.autoUpdate = true;
-  if (weather.mesh) weather.mesh.visible = false;
+  weather.show(false);
   renderer.render(scene, rear);
   renderer.shadowMap.autoUpdate = false;
   renderer.setRenderTarget(worldTarget);
-  if (weather.mesh) weather.mesh.visible = deep < 1;
+  weather.show(deep < 1);
   renderer.render(scene, cam);
   renderer.shadowMap.autoUpdate = true;
   renderer.setRenderTarget(bikeTarget);
@@ -347,6 +369,16 @@ function draw(t) {
   renderer.setRenderTarget(null);
   blur.uniforms.frame.value = grade.uniforms.frame.value = frame % 97;
   grade.uniforms.danger.value = T.survived ? 0 : lying(t) ? 0.45 : smooth(T.HIT - 0.9, T.HIT - 0.1, t);
+  grade.uniforms.glare.value = T.glareAt(t);
+  if (T.glareFrom) {
+    // where the sun or the headlights are in the picture
+    const car = T.glareFrom === 'car' && vehicles.find((v) => v.spec.bright && v.spec.dir < 0 && t < v.spec.on[1] && v.spec.s(t) > p.s);
+    const spot = car ? car.group.position.clone().add(V(0, 0.7, 0)) : cam.position.clone().addScaledVector(SUN, 500);
+    spot.project(cam);
+    const ahead = spot.z < 1;
+    grade.uniforms.glareAt.value.set(ahead ? Math.min(0.9, Math.max(0.1, spot.x / 2 + 0.5)) : 0.62, ahead ? Math.min(0.92, Math.max(0.3, spot.y / 2 + 0.5)) : 0.8);
+    grade.uniforms.glareColor.value.set(...(T.glareFrom === 'car' ? [0.95, 0.97, 1] : [1, 0.9, 0.7]));
+  }
   grade.uniforms.lids.value = lying(t) ? eyes(t) * 0.99 : 1;
   grade.uniforms.fade.value = smooth(0, 0.45, t) * (T.fade ? 1 - smooth(...T.fade, t) : 1);
   composer.render();

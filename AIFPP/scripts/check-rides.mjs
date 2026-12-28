@@ -1,7 +1,7 @@
 // Builds many rides without drawing them. Every ending must work in every place that it fits.
-import { ENDINGS, PAIRS, PLACES } from '../src/places.js';
+import { AVOIDED, ENDINGS, EVENTS, INCIDENTS, INCIDENT_CHANCE, PAIRS, PLACES, timesOf, weathersOf } from '../src/places.js';
 import { makeRide, problemsOf } from '../src/story.js';
-import { makePlan, possibleEvents, ENDING_GAP } from '../src/planner.js';
+import { makePlan, ENDING_GAP, QUIET } from '../src/planner.js';
 
 const bad = {};
 let tried = 0;
@@ -10,21 +10,29 @@ let n = 1;
 for (const pair of PAIRS) {
   const [ending, place] = pair.split('|');
   const road = PLACES[place].roads.find((r) => ENDINGS[ending].roads.includes(r));
-  const pool = possibleEvents(ending, road, place);
+  const [e, p] = [ENDINGS[ending], PLACES[place]];
+  const [times, weathers] = [timesOf(e, p), weathersOf(e, p)];
   let ok = 0;
-  for (let i = 0; i < 10; i++) {
-    const events = [0, 1, 2].map((q) => pool[(n * 7 + i + q) % pool.length]);
+  let all = 0;
+  // the rider crashes, the rider gets through, and the same thing in the middle of another ride
+  for (const way of ['crash', 'avoid', ...(INCIDENTS[ending] ? ['on the way'] : [])]) for (let i = 0; i < 3; i++) {
     n++;
-    const list = problemsOf(makeRide({ seed: n * 7919, ending, place, road, events: [...new Set(events)], twist: ENDINGS[ending].twists[i % ENDINGS[ending].twists.length], time: PLACES[place].times[0], weather: PLACES[place].weathers[0] }));
+    const mid = way === 'on the way';
+    const plan = { seed: n * 7919, ending: mid ? (ending === 'oil' ? 'boxes' : 'oil') : ending, outcome: mid ? 'crash' : way, place, road, events: ['view', ...(mid ? [ending] : [])], twist: mid ? 'crash' : e.twists[i % e.twists.length], time: times[i % times.length], weather: weathers[i % weathers.length], pauses: mid ? [7, 8, 13] : [8, 13] };
+    const list = problemsOf(makeRide(plan));
     tried++;
+    all++;
     if (!list.length) ok++;
-    for (const p of list) {
-      const key = `${ending} ${ENDINGS[ending].twists[i % ENDINGS[ending].twists.length]}: ${p.replace(/\d+-/g, '').replace(/[\d.]+ s/g, '# s')} [${events.join('>')}]`;
+    for (const q of list) {
+      const key = `${ending} ${way}: ${q.replace(/\d+-/g, '').replace(/[\d.]+ s/g, '# s')}`;
       bad[key] = (bad[key] ?? 0) + 1;
     }
   }
   good += ok;
-  if (ok < 3) console.log(`${pair}: only ${ok} of 10 are good`);
+  if (ok < all / 3) {
+    console.log(`${pair}: only ${ok} of ${all} are good`);
+    process.exitCode = 1;
+  }
 }
 console.log(`${PAIRS.length} pairs, ${good}/${tried} rides good at the first try`);
 if (process.argv.includes('-v')) Object.entries(bad).sort((a, b) => b[1] - a[1]).slice(0, 40).forEach(([k, v]) => console.log(v, k));
@@ -45,4 +53,23 @@ const alike = history.filter((h, i) => {
 }).length;
 const pairsSeen = new Set(history.map((h) => `${h.ending}|${h.place}`)).size;
 console.log(`60 videos in a row: the same ending returns after ${Math.min(...gaps)} videos or more (${ENDING_GAP.join(' or ')} others in between), ${alike} returns look like the time before, ${pairsSeen} different ending and place pairs, length ${Math.min(...times).toFixed(0)}-${Math.max(...times).toFixed(0)} s`);
+const count = INCIDENT_CHANCE.map(() => 0);
+for (const h of history) count[h.events.filter((q) => EVENTS[q].scare).length]++;
+const twice = history.filter((h) => new Set(h.events).size < h.events.length || h.events.some((q) => EVENTS[q].like === h.ending)).length;
+console.log(`rides with 0 to 3 incidents: ${count.join(', ')} (expected ${INCIDENT_CHANCE.map((p) => p * 0.6).join(', ')}); ${twice} rides show something twice; ${history.filter((h) => h.outcome === 'avoid').length} of 60 end well (${AVOIDED * 100}% expected)`);
+// the calm: how long nothing dangerous happens, and how much of a ride that is
+let [least, calmest, busiest] = [Infinity, 0, 1];
+for (const h of history) {
+  const ride = makeRide(h);
+  const scares = ride.marks.filter((m) => EVENTS[m.name].scare);
+  let from = 9.6;
+  for (const m of [...scares, { from: ride.endingAt, to: ride.hit }]) {
+    least = Math.min(least, m.from - from);
+    from = m.to;
+  }
+  const share = 1 - scares.reduce((sum, m) => sum + m.to - m.from, ride.hit - ride.endingAt) / ride.hit;
+  [calmest, busiest] = [Math.max(calmest, share), Math.min(busiest, share)];
+}
+console.log(`at least ${least.toFixed(1)} s of normal riding before every incident; ${(busiest * 100).toFixed(0)}-${(calmest * 100).toFixed(0)}% of a ride is normal riding`);
+if (twice || least < QUIET.first[0] - 0.5) process.exitCode = 1;
 if (Math.min(...gaps) < ENDING_GAP[0] + 1 || alike || pairsSeen < 45) process.exitCode = 1;

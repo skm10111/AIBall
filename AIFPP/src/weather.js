@@ -5,12 +5,29 @@ import { rnd } from './kit.js';
 const KIND = {
   rain: { count: 9000, box: [34, 18, 46], fall: [0.8, -9.5, 0], width: 0.009, color: [0.92, 0.97, 1.05], alpha: 0.5, round: 0 },
   storm: { count: 15000, box: [34, 18, 46], fall: [3.4, -10.5, 0.5], width: 0.0095, color: [0.92, 0.97, 1.05], alpha: 0.55, round: 0 },
+  pour: { count: 17000, box: [34, 18, 46], fall: [2.2, -11, 0.4], width: 0.0095, color: [0.92, 0.97, 1.05], alpha: 0.62, round: 0 },
+  sand: { count: 13000, box: [34, 9, 46], fall: [15, -0.5, 1.5], width: 0.014, color: [0.85, 0.6, 0.36], alpha: 0.7, round: 0 },
+  blizzard: { count: 20000, box: [32, 14, 42], fall: [6.5, -1.8, 0.9], width: 0.03, color: [1, 1, 1], alpha: 0.9, round: 1 },
   snow: { count: 9000, box: [32, 16, 42], fall: [1.3, -1.5, 0.6], width: 0.028, color: [1, 1, 1], alpha: 0.85, round: 1 },
 };
 
+/** The weather of the whole ride, and the weather that comes and goes (ride.veils). */
 export function buildWeather(scene, ride, look) {
-  const k = KIND[ride.plan.weather];
-  if (!k) return { update() {} };
+  const layers = [];
+  if (KIND[ride.plan.weather]) layers.push([layer(scene, ride, look, KIND[ride.plan.weather]), () => 1]);
+  for (const [veil, kind] of [['rain', 'pour'], ['sand', 'sand'], ['snow', 'blizzard']]) if (ride.veils.some((v) => v.kind === veil)) layers.push([layer(scene, ride, look, KIND[kind]), (now) => now[veil] ?? 0]);
+  return {
+    update(t, ...rest) {
+      const now = ride.veil(t);
+      for (const [l, much] of layers) l.update(t, much(now), ...rest);
+    },
+    show(on) {
+      for (const [l] of layers) l.mesh.visible = on && l.much > 0.01;
+    },
+  };
+}
+
+function layer(scene, ride, look, k) {
   const seed = [];
   const corner = [];
   const index = [];
@@ -52,8 +69,11 @@ void main(){vec3 v=fall*(.8+.4*seed.w);vec3 sway=round*vec3(sin(time*1.7+seed.w*
   m.frustumCulled = false;
   m.renderOrder = 5;
   scene.add(m);
-  return {
-    update(t, eye, look3, move, flash) {
+  const made = {
+    much: 0,
+    update(t, much, eye, look3, move, flash) {
+      made.much = much;
+      material.uniforms.alpha.value = k.alpha * Math.min(1, much);
       material.uniforms.time.value = t;
       material.uniforms.eye.value.copy(eye);
       material.uniforms.look.value.copy(look3);
@@ -62,4 +82,5 @@ void main(){vec3 v=fall*(.8+.4*seed.w);vec3 sway=round*vec3(sin(time*1.7+seed.w*
     },
     mesh: m,
   };
+  return made;
 }

@@ -1,9 +1,11 @@
 // Road, land, tunnel, trees and sky.
 import * as THREE from 'three';
 import { NOISE, V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
+import { buildHazards, withHoles } from './hazards.js';
 import { makeLand } from './land.js';
 import { buildOffroad } from './offroad.js';
 import { buildProps } from './props.js';
+import { cleared } from './story.js';
 import { withAsphalt, withGround, withScan } from './surface.js';
 
 export const LAMP_STEP = 11;
@@ -239,8 +241,8 @@ export function buildWorld(renderer, ride, look, scan) {
     m.frustumCulled = false;
     return m;
   };
-  const roadMat = withAsphalt(mat(0xffffff, look.wetRoad ? 0.24 : look.snow ? 0.6 : 0.78, 0, { map: asphalt, ...(look.wetRoad ? { clearcoat: 0.6, clearcoatRoughness: 0.12 } : {}) }), scan.asphalt, { grain: look.wetRoad ? 0.7 : 0.9, bumps: look.wetRoad ? 0.5 : 1 });
-  const dirt = withGround(mat(look.snow ? 0xc9d2dc : place.land === 'desert' ? 0xb58a5c : look.wetRoad ? 0x4b4034 : 0x7a6650, 1), scan, { steepness: 0 });
+  const roadMat = withHoles(withAsphalt(mat(0xffffff, look.wetRoad ? 0.24 : look.snow ? 0.6 : 0.78, 0, { map: asphalt, ...(look.wetRoad ? { clearcoat: 0.6, clearcoatRoughness: 0.12 } : {}) }), scan.asphalt, { grain: look.wetRoad ? 0.7 : 0.9, bumps: look.wetRoad ? 0.5 : 1 }), ride, false);
+  const dirt = withHoles(withGround(mat(look.snow ? 0xc9d2dc : place.land === 'desert' ? 0xb58a5c : look.wetRoad ? 0x4b4034 : 0x7a6650, 1), scan, { steepness: 0 }), ride, true);
   for (const [a, b] of pieces) {
     flat(strip(road, a, b, 2, 18), roadMat);
     flat(strip([[-6.6, -0.14], [-4.1, -0.015]], a, b, 2, 8), dirt);
@@ -313,6 +315,7 @@ export function buildWorld(renderer, ride, look, scan) {
     const xs = [...cols.slice(1).reverse().map((c) => -c), ...cols];
     const rows = [];
     for (let s = START - 200; s <= FINISH + 300; s += steep ? 3 : 4) rows.push(s);
+    for (const b of ride.bridges) for (let s = b.s - b.half - 6; s < b.s + b.half + 6; s += 1) rows.push(s + 0.017);
     if (ride.tunnel) for (const q of [TUNNEL.from, TUNNEL.to]) rows.push(q - 0.3, q + 0.3);
     if (ride.jump) {
       const lip = ride.bikeS(ride.jump.lip);
@@ -353,7 +356,7 @@ export function buildWorld(renderer, ride, look, scan) {
       sh.vertexShader = sh.vertexShader.replace('void main() {', 'varying vec3 wp;void main(){wp=position;');
       sh.fragmentShader = sh.fragmentShader.replace('void main() {', NOISE + 'varying vec3 wp;void main(){').replace('#include <color_fragment>', '#include <color_fragment>\nvec2 gp=wp.xz+wp.y*vec2(.7,1.3);float near=1.-smoothstep(40.,160.,vViewPosition.z);diffuseColor.rgb*=.72+.36*n(gp*.45)+near*(.2*n(gp*2.3)-.1);');
     };
-    flat(g, withGround(soil, scan));
+    flat(g, withHoles(withGround(soil, scan), ride, true));
   }
 
   // --- grass, trees and bushes, in blocks so that far ones are skipped ---
@@ -379,8 +382,8 @@ export function buildWorld(renderer, ride, look, scan) {
   const tint = new THREE.Color();
   const grass = [];
   /** No grass on the earth track and on the railway. */
-  const bare = (s, x) => [[ride.trail, 1.9], [ride.rail, 2.8]].some(([way, w]) => way && s > way.from && s < way.to && Math.abs(x - way.x(s)) < w);
-  const offRoad = (s, side) => side > 0 && !!ride.trail && s > ride.trail.from - 4 && s < ride.trail.to + 4;
+  const bare = (s, x) => cleared(ride, s, x) || [[ride.trail, 1.9], [ride.rail, 2.8]].some(([way, w]) => way && s > way.from && s < way.to && Math.abs(x - way.x(s)) < w);
+  const offRoad = (s, side) => cleared(ride, s, side * 6) || (side > 0 && !!ride.trail && s > ride.trail.from - 4 && s < ride.trail.to + 4);
   const grassy = place.land !== 'desert' && !place.flags && look.snow < 0.5;
   for (let s0 = -20; grassy && s0 < NEAR; s0 += 40) {
     if (s0 > TUNNEL.from - 1 && s0 + 40 < TUNNEL.to + 1) continue;
@@ -405,6 +408,7 @@ export function buildWorld(renderer, ride, look, scan) {
   const tools = { scan, scene, ride, look, place, land, sea, inTunnel, strip, flat, steel, NEAR, FINISH, TUNNEL, steep, wide, m4 };
   const extra = buildProps(tools);
   const offroad = buildOffroad(tools);
+  const hazards = buildHazards(tools);
 
   // --- markers and signs ---
   const marks = [];
@@ -465,5 +469,5 @@ export function buildWorld(renderer, ride, look, scan) {
   if (ride.tunnel && TUNNEL.from > 140) sign(TUNNEL.from - 62, 1, 1.15, 1.05, triangle);
   if (ride.length > 420) sign(330 + (ride.plan.seed % 60), 1, 2.1, 1.2, board('FUEL', '9 km'), 2.7);
 
-  return { scene, env, sun, backdrop, grass, cave, sky: skyMesh.material, land, offroad, ...extra };
+  return { scene, env, sun, backdrop, grass, cave, sky: skyMesh.material, land, offroad, hazards, roadMat, ...extra };
 }

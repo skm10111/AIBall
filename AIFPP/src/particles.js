@@ -42,7 +42,7 @@ export function buildParticles(scene, ride, look) {
       burst(land, 8 + 14 * a.size, 1.1, (tb, h) => ({ kind: CHIP, s: a.s(land), x: a.x(land), up: 0.15, vs: (h(2) - 0.5) * 9, vx: (h(3) - 0.5) * 9, vy: 1.5 + h(4) * 4, fall: 9.8, size: 0.03 + 0.05 * h(5), alpha: 1, color: earth.map((c) => c * 0.6) }));
       continue;
     }
-    if (a.kind === 'deer' || a.unlit || a.parked) continue;
+    if (a.kind === 'deer' || a.kind === 'dog' || a.side || a.unlit || a.parked) continue;
     const tail = { car: 2.1, van: 2.4, truck: 1.4, racer: 2, superbike: 0.8, loco: 0, wagon: 0 }[a.kind];
     const wheel = { car: 0.75, van: 0.8, truck: 0.95, racer: 0.7, superbike: 0.05, loco: 1.4, wagon: 1.4 }[a.kind];
     const v = (t) => speedOf(a.s, t);
@@ -76,6 +76,8 @@ export function buildParticles(scene, ride, look) {
     // the racing bike pulls up everything that lies on the road
     if (a.flash) emit(on, off, 90, 0.9, (tb, h) => ({ s: a.s(tb), x: a.x(tb) + (h(0) - 0.5) * 0.5, up: 0.1, vs: v(tb) * 0.2, vx: (h(2) - 0.5) * 3, vy: 0.5 + h(4), drag: 2, size: 0.25, grow: 1.3, alpha: 0.2, color: wet ? water : earth }));
   }
+
+  for (const make of ride.puffs) make({ emit, burst, CHIP, LEAF, water, earth });
 
   // ---------------------------------------------------------------- our own bike
   const mine = (t) => ({ s: ride.bikeS(t), x: ride.bikeX(t), v: ride.speedKmh(t) / 3.6 });
@@ -111,13 +113,13 @@ export function buildParticles(scene, ride, look) {
   /** Glowing metal; `more` changes the start. */
   const sparks = (from, to, rate, more) => emit(from, to, rate, 0.6, (tb, h) => {
     const b = mine(tb);
-    return { kind: SPARK, near: true, s: b.s + 1.1 + 0.8 * h(6), x: b.x + 0.35 + 0.35 * h(7), up: 0.06, vs: b.v * (0.85 + 0.5 * h(1)), vx: (h(2) - 0.3) * 6, vy: 0.6 + 4 * h(3), fall: 9.8, size: 0.003 + 0.004 * h(5), alpha: 1, color: [9, 3.6 + 2 * h(4), 0.9], ...more?.(b, h) };
+    return { kind: SPARK, near: true, s: b.s + 1.1 + 0.8 * h(6), x: b.x + (0.35 + 0.35 * h(7)) * (ride.tumble?.way ?? 1), up: 0.06, vs: b.v * (0.85 + 0.5 * h(1)), vx: (h(2) - 0.3) * 6, vy: 0.6 + 4 * h(3), fall: 9.8, size: 0.003 + 0.004 * h(5), alpha: 1, color: [9, 3.6 + 2 * h(4), 0.9], ...more?.(b, h) };
   });
   if (ride.tumble) {
     const { from, to } = ride.tumble;
     const onRoad = Math.abs(ride.bikeX(to)) < 4.5;
-    if (onRoad) sparks(from + 0.25, to, 420);
-    emit(from + 0.15, to, 90, 0.9, (tb, h) => {
+    if (onRoad && !ride.tumble.over) sparks(from + 0.25, to, 420);
+    if (!ride.tumble.over) emit(from + 0.15, to, 90, 0.9, (tb, h) => {
       const b = mine(tb);
       return { s: b.s + 1.2 + h(5), x: b.x + 0.3 + (h(0) - 0.5), up: 0.1, vs: b.v * (0.7 + 0.35 * h(1)), vx: (h(2) - 0.4) * 5, vy: 0.4 + 1.6 * h(3), drag: 1, size: 0.25, grow: 1.6, alpha: onRoad ? 0.09 : 0.2, color: onRoad ? (wet ? water : smoke) : earth };
     });

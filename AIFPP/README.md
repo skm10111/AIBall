@@ -11,7 +11,7 @@ npm install
 npm start          # then open http://localhost:5210
 ```
 
-Choose what you want, or leave everything on "Surprise me", and press **Create video**. It draws about 1,500 pictures, which takes several minutes. Videos are saved in `output/`. Nothing starts by itself.
+Choose what you want, or leave everything on "Surprise me", and press **Create video**. It draws 1,700 to 3,600 pictures, which takes about 15 to 40 minutes, depending on how long the ride is. Videos are saved in `output/`. Nothing starts by itself.
 
 Without the page:
 
@@ -19,8 +19,21 @@ Without the page:
 npm run create
 npm run create -- --ending race --place alps --time sunset --weather rain --song 05-run-on-the-expressway.mp3
 npm run create -- --title no   # without the opening title
+npm run create -- --ending herd --outcome avoid   # the rider gets through (or: crash)
 npm run check      # builds hundreds of rides without drawing them and looks for mistakes
 ```
+
+## How a video goes
+
+1. **Opening title.** On by default, and it can be switched off.
+2. **The start.** Always the same: the engine starts, and the bike pulls away.
+3. **The ride.** The main part: open road, scenery, other traffic, slow looks at the land. One to three ordinary moments happen in it, such as overtaking a van or a tunnel.
+4. **Dangerous moments on the way.** Not in every video: 35% have none, 40% one, 20% two, 5% three (`INCIDENT_CHANCE`). The rider gets through each one. They fit the place, road, weather and time of day, and none comes twice in one video. There are always long stretches of plain riding before, between and after them (`QUIET` in `src/planner.js`).
+5. **The last accident.** Chance picks one that fits the place. A second draw decides how it ends: 95 of 100 riders crash, 5 get through (`AVOIDED`).
+
+There is no fixed length: a video is as long as its ride, mostly 60 to 110 seconds. The seconds of plain riding are chosen by chance, so nobody can tell when something will happen.
+
+The numbers and lists are in `src/places.js`.
 
 ## Opening title
 
@@ -38,7 +51,7 @@ The program checks the computer first and chooses how hard to work. You can chan
 
 ## Music
 
-Press **Add a song** on the page, or put an mp3 into `music/`. The included songs are CC0 (see `music/SOURCES.md`). For your own songs, check that you may use them.
+Press **Add a song** on the page, or put an mp3 into `music/`. The 20 included songs are CC0 (see `music/SOURCES.md`). For your own songs, check that you may use them.
 
 ## What does not repeat
 
@@ -46,15 +59,12 @@ On the page, every finished video has three buttons. **Play** shows it. **Make a
 
 Finished videos are listed in `data/history.json`. Only finished videos count, and songs do not count.
 
-- An ending comes back only after 7 or 8 other videos (chosen by chance), and then in another place and with another time of day or weather. Endings that were not shown for a long time have a better chance. The number is `ENDING_GAP` in `src/planner.js`.
+- An ending comes back only after 12 or 20 other videos (chosen by chance), and then in another place and with another time of day or weather. Endings that were not shown for a long time have a better chance. The number is `ENDING_GAP` in `src/planner.js`.
 - A place does not come back within 3 videos.
 - The same ending in the same place is avoided while other places are left for it.
 
-- Many endings have several versions (`twists` in `src/places.js`), for example: the first car misses you but a van stands on the shoulder, or you survive. They take turns. About 3 of 10 rides end well.
-
-- Most rides also have a false alarm (`scare` in `src/places.js`): it looks like the start of a bad ending, and then nothing happens. The rider looks at the fuel for a long time, a deer crosses, small stones fall, a truck comes close, the tunnel lamps go out and come back. The bad ending with the same start may still come later in the ride.
-
-- The middle events are chosen by chance, in any order. One that was not shown for a long time has a better chance, and every ride gets at least one of the wild ones (`wild` in `src/places.js`): full speed lying on the tank, the speed display, between two trucks, the racing bike, the classic race cars, the jump.
+- Some endings have several versions (`twists` in `src/places.js`). They take turns.
+- Dangerous moments and other middle events are chosen by chance. One that was not shown for a long time has a better chance. Two of the same kind never follow each other, and the last accident is never one that the rider already met on the way.
 
 If you choose an ending or a place yourself, your choice wins.
 
@@ -62,8 +72,10 @@ If you choose an ending or a place yourself, your choice wins.
 
 | File | What it holds |
 | --- | --- |
-| `src/places.js` | The lists: 9 places, 15 endings, 21 middle events, and what fits together |
+| `src/places.js` | The lists: places, last accidents, dangerous moments, other middle events, and what fits together |
 | `src/story.js` | Turns a plan into a ride: speed, lane, head, every vehicle, the road, the sound moments. Also finds mistakes in a ride |
+| `src/incidents.js` | The scenes of 38 accidents. Each can be the last one, or a dangerous moment on the way |
+| `src/hazards.js`, `things.js` | What lies on the road: water, oil, ice, holes, a broken bridge, fog and sand; and people, animals, boxes, logs, trees |
 | `src/planner.js` | Chooses the next plan with the history |
 | `src/land.js`, `world.js`, `props.js` | Ground, road, tunnel, sky, and what stands beside the road |
 | `src/look.js`, `weather.js` | Colours and light; rain and snow |
@@ -82,6 +94,6 @@ If you choose an ending or a place yourself, your choice wins.
 | `scripts/computer.mjs` | Checks the computer and keeps it cool |
 | `scripts/server.mjs`, `public/index.html` | The page with the buttons, on this computer only |
 
-To add an ending: a line in `ENDINGS` in `places.js`, its scene under the same name in `endings` in `story.js`, then `npm run check`.
+To add an ending: a line in `ENDINGS` in `places.js`, its scene under the same name in `endings` in `story.js` (or a line in `NEW` and a scene in `incidents.js`, which can then also happen on the way), then `npm run check`.
 
 In `story.js`, use only `rnd()` for chance, and never inside `sort()`: the sound is made in Node and the pictures in Chrome, and both must get the same ride.

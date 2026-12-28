@@ -5,6 +5,7 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NOISE, V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
 import { box, capsule, smax, smin, solid } from './shapes.js';
 import { withScan } from './surface.js';
+import { ball, barrier, box as carton, branch, cow, dog, heap, load, log, person, trunk } from './things.js';
 import { loco, racer, superbike, wagon } from './special.js';
 
 export const dark = () => mat(0x161616, 0.75);
@@ -97,16 +98,36 @@ function car(spec) {
     m.scale.set(1.1, 0.75, 0.6);
     for (const z of [-1.36, 1.32]) wheel(g, 0.33, 0.21, s * 0.79, 0.33, z);
     mesh(g, new RoundedBoxGeometry(0.4, 0.15, 0.1, 3, 0.04), glass(), s * 0.6, 0.7, -2.14);
-    mesh(g, new RoundedBoxGeometry(0.27, 0.095, 0.1, 3, 0.03), glow(0xfff0d8, spec.bright ? 40 : 20), s * 0.6, 0.7, -2.155);
-    mesh(g, new RoundedBoxGeometry(0.34, 0.14, 0.08, 3, 0.03), glow(0xff1c08, 1.2), s * 0.62, 0.76, 2.155).name = 'brake';
+    mesh(g, new RoundedBoxGeometry(0.27, 0.095, 0.1, 3, 0.03), glow(0xfff0d8, spec.parked || spec.unlit ? 0 : spec.bright ? 40 : 20), s * 0.6, 0.7, -2.155);
+    mesh(g, new RoundedBoxGeometry(0.34, 0.14, 0.08, 3, 0.03), glow(0xff1c08, 1.2), s * 0.62, 0.76, 2.155).name = spec.unlit ? 'off' : 'brake';
   }
   mesh(g, new RoundedBoxGeometry(0.8, 0.12, 0.06, 3, 0.02), dark(), 0, 0.67, -2.19);
   mesh(g, new RoundedBoxGeometry(1.3, 0.17, 0.06, 3, 0.02), dark(), 0, 0.42, -2.2);
   mesh(g, new RoundedBoxGeometry(1.4, 0.16, 0.06, 3, 0.02), dark(), 0, 0.4, 2.2);
   mesh(g, new RoundedBoxGeometry(0.9, 0.025, 0.04, 2, 0.01), chrome(), 0, 0.77, 2.2);
   for (const [z, r] of [[2.235, 0], [-2.235, Math.PI]]) mesh(g, new THREE.PlaneGeometry(0.46, 0.13), plate(), 0, z > 0 ? 0.6 : 0.42, z).rotation.y = r;
+  if (spec.unlit) g.traverse((o) => o.name === 'off' && (o.material.emissiveIntensity = 0));
+  if (spec.door) carDoor(g, spec, paint);
   shadowUnder(g, 1.8, 2.2, -2.2);
   return g;
+}
+
+/** The left front door. It opens towards the road at second spec.door. */
+function carDoor(g, spec, paint) {
+  const hinge = new THREE.Group();
+  hinge.position.set(-0.9, 0, -0.62);
+  g.add(hinge);
+  mesh(hinge, new RoundedBoxGeometry(0.07, 0.55, 1.05, 3, 0.03), paint, 0, 0.62, 0.53);
+  mesh(hinge, new RoundedBoxGeometry(0.03, 0.5, 0.95, 3, 0.01), dark(), 0.045, 0.62, 0.53);
+  mesh(hinge, new RoundedBoxGeometry(0.025, 0.42, 0.72, 3, 0.01), glass(), 0.07, 1.1, 0.62);
+  for (const [z, x] of [[0.24, 0.05], [1.0, 0.07]]) mesh(hinge, new THREE.BoxGeometry(0.04, 0.46, 0.05), paint, x, 1.1, z);
+  // the dark opening behind it
+  const hole = mesh(g, new THREE.BoxGeometry(0.02, 0.62, 1), mat(0x070707, 1), -0.905, 0.66, -0.09);
+  g.userData.act = (t) => {
+    const u = Math.min(1, Math.max(0, (t - spec.door) / 0.32));
+    hinge.rotation.y = -1.25 * u * u * (3 - 2 * u);
+    hinge.visible = hole.visible = u > 0;
+  };
 }
 
 function van(spec) {
@@ -192,21 +213,22 @@ function truck(spec) {
   const side = withScan(mat(0xffffff, 0.7, 0.1, { map: sideMap }), 'ribbed', { size: 2.7, grain: 0.45, bumps: 0.8 });
   const steel = mat(0x8d8d8c, 0.35, 0.9);
   const black = mat(0x1b1a19, 0.8);
-  mesh(g, new THREE.BoxGeometry(2.5, 2.75, 8.6), [side, side, paint, paint, mat(0xffffff, 0.55, 0.1, { map: back }), paint], 0, 2.45, -4.3);
-  for (const x of [-0.86, -0.3, 0.3, 0.86]) {
+  if (spec.load) load(g, spec.load);
+  else mesh(g, new THREE.BoxGeometry(2.5, 2.75, 8.6), [side, side, paint, paint, mat(0xffffff, 0.55, 0.1, { map: back }), paint], 0, 2.45, -4.3);
+  if (!spec.load) for (const x of [-0.86, -0.3, 0.3, 0.86]) {
     mesh(g, new THREE.CylinderGeometry(0.02, 0.02, 2.6, 10), steel, x, 2.45, 0.05);
     for (const y of [1.25, 2.1, 3.6]) mesh(g, new THREE.BoxGeometry(0.11, 0.07, 0.06), steel, x, y, 0.05);
   }
-  for (const x of [-0.44, 0.44]) mesh(g, new THREE.BoxGeometry(0.42, 0.035, 0.05), steel, x, 1.78, 0.09);
+  if (!spec.load) for (const x of [-0.44, 0.44]) mesh(g, new THREE.BoxGeometry(0.42, 0.035, 0.05), steel, x, 1.78, 0.09);
   for (const x of [-1.25, 1.25]) {
-    mesh(g, new THREE.BoxGeometry(0.07, 2.8, 0.1), steel, x, 2.45, 0.03);
-    for (const y of [1.4, 2.4, 3.4]) mesh(g, new THREE.BoxGeometry(0.16, 0.09, 0.09), steel, x * 0.94, y, 0.06);
+    if (!spec.load) mesh(g, new THREE.BoxGeometry(0.07, 2.8, 0.1), steel, x, 2.45, 0.03);
+    if (!spec.load) for (const y of [1.4, 2.4, 3.4]) mesh(g, new THREE.BoxGeometry(0.16, 0.09, 0.09), steel, x * 0.94, y, 0.06);
     mesh(g, new THREE.BoxGeometry(0.05, 0.5, 4.2), black, x * 0.98, 0.72, -5.6);
     mesh(g, new THREE.CylinderGeometry(0.3, 0.3, 1.1, 24).rotateX(Math.PI / 2), steel, x * 0.8, 0.72, -9.0);
     mesh(g, new RoundedBoxGeometry(0.12, 0.6, 0.22, 3, 0.03), black, x * 1.12, 2.3, -11.35);
     mesh(g, new RoundedBoxGeometry(0.03, 0.75, 0.95, 3, 0.012), glass(), x * 0.965, 2.25, -10.6);
   }
-  mesh(g, new THREE.BoxGeometry(2.52, 0.09, 0.12), steel, 0, 3.86, 0);
+  if (!spec.load) mesh(g, new THREE.BoxGeometry(2.52, 0.09, 0.12), steel, 0, 3.86, 0);
   mesh(g, new THREE.BoxGeometry(2.4, 0.16, 8.4), black, 0, 0.98, -4.3);
   mesh(g, new RoundedBoxGeometry(2.4, 0.17, 0.14, 3, 0.03), black, 0, 0.58, -0.08);
   for (const x of [-0.8, 0.8]) mesh(g, new THREE.BoxGeometry(0.1, 0.4, 0.1), black, x, 0.78, -0.12);
@@ -214,7 +236,7 @@ function truck(spec) {
     mesh(g, new RoundedBoxGeometry(0.32, 0.13, 0.05, 3, 0.02), black, x, 0.84, 0.02);
     mesh(g, new RoundedBoxGeometry(0.15, 0.1, 0.05, 3, 0.02), glow(0xff1c08, spec.unlit ? 0 : 2.6), x * 1.06, 0.84, 0.04);
     mesh(g, new RoundedBoxGeometry(0.09, 0.1, 0.05, 3, 0.02), glow(0xff7a10, spec.unlit ? 0 : 0.6), x * 0.92, 0.84, 0.04);
-    mesh(g, new THREE.SphereGeometry(0.035, 12, 8), glow(0xff1c08, spec.unlit ? 0 : 3), x * 1.13, 3.72, 0.06);
+    if (!spec.load) mesh(g, new THREE.SphereGeometry(0.035, 12, 8), glow(0xff1c08, spec.unlit ? 0 : 3), x * 1.13, 3.72, 0.06);
     for (const z of [-2.5, -5, -7.5]) mesh(g, new THREE.SphereGeometry(0.035, 10, 8), glow(0xff8a20, spec.unlit ? 0 : 3), x * 1.26, 1.12, z);
     mesh(g, new THREE.BoxGeometry(0.55, 0.62, 0.025), mat(0x0f0f0f, 0.95), x * 0.9, 0.46, -0.75);
     for (const z of [-1.5, -2.7]) {
@@ -353,4 +375,4 @@ function rock(spec) {
   return g;
 }
 
-export const buildVehicle = (spec) => ({ car, van, truck, deer, doe, rock, racer, superbike, loco, wagon })[spec.kind](spec);
+export const buildVehicle = (spec) => ({ car, van, truck, deer, doe, rock, racer, superbike, loco, wagon, ball, barrier, box: carton, branch, cow, dog, heap, log, person, trunk })[spec.kind](spec);

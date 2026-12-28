@@ -44,7 +44,7 @@
       <section>
         <h2>New video</h2>
         <div class="grid">
-          <label>Ending <select id="ending"></select></label>
+          <label>Last accident <select id="ending"></select></label>
           <label>Place <select id="place"></select></label>
           <label>Time of day <select id="time"></select></label>
           <label>Weather <select id="weather"></select></label>
@@ -106,7 +106,7 @@ function limits() {
   const v = Object.fromEntries(['ending', 'place', 'time', 'weather'].map((k) => [k, $(k).value]));
   const ok = (c) => state.pairs.some((p) => {
     const [e, q] = p.split('|');
-    return (!c.ending || c.ending === e) && (!c.place || c.place === q) && (!c.time || state.fits[q].times.includes(c.time)) && (!c.weather || state.fits[q].weathers.includes(c.weather));
+    return (!c.ending || c.ending === e) && (!c.place || c.place === q) && (!c.time || (state.fits[q].times.includes(c.time) && (state.choices[e].times ?? [c.time]).includes(c.time))) && (!c.weather || (state.fits[q].weathers.includes(c.weather) && (state.choices[e].weathers ?? [c.weather]).includes(c.weather)));
   });
   for (const k of Object.keys(v)) for (const o of $(k).options) o.disabled = !!o.value && !ok({ ...v, [k]: o.value });
 }
@@ -120,7 +120,7 @@ function play(h) {
 function draw(first) {
   if (first) {
     const any = [['', 'Surprise me']];
-    for (const [id, list] of [['ending', state.endings], ['place', state.places], ['time', state.times], ['weather', state.weathers]]) fill(id, Object.entries(list), any);
+    for (const [id, list] of [['ending', Object.fromEntries(Object.keys(state.choices).map((k) => [k, state.endings[k]]))], ['place', state.places], ['time', state.times], ['weather', state.weathers]]) fill(id, Object.entries(list), any);
   }
   if (first) {
     fill('power', Object.entries(state.powers).map(([k, v]) => [k, v + (k === state.computer.advice ? ' (best for this computer)' : '')]), []);
@@ -166,7 +166,7 @@ function draw(first) {
       const text = document.createElement('div');
       text.textContent = state.endings[h.ending] ?? h.ending;
       const small = document.createElement('span');
-      small.textContent = [state.places[h.place], state.times[h.time], state.weathers[h.weather], h.song ? nice(h.song) : 'No music', ...(h.title ? ['With title'] : []), `${h.seconds} s`, new Date(h.date).toLocaleString()].join(', ');
+      small.textContent = [state.places[h.place], state.times[h.time], state.weathers[h.weather], h.song ? nice(h.song) : 'No music', ...(h.outcome === 'avoid' ? ['Rider gets through'] : []), ...(h.title ? ['With title'] : []), `${h.seconds} s`, new Date(h.date).toLocaleString()].join(', ');
       text.append(small);
       const tools = document.createElement('div');
       tools.className = 'tools';

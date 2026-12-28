@@ -48,6 +48,11 @@ export function makeLand(ride) {
       const flat = Math.max(1 - smooth(6, 26, Math.abs(s - sideRoad)), (1 - smooth(9, 24, d)) * smooth(sideRoad - WALL.length - 60, sideRoad - WALL.length, s) * (1 - smooth(sideRoad + 60, sideRoad + 100, s)));
       y += (roadY(s) - 0.14 - y) * flat * (1 - smooth(70, 130, d));
     }
+    for (const o of ride.open) {
+      if (o.ground === false || d < 5 || (side < 0 && !o.left)) continue;
+      const far = Math.abs(s - o.s);
+      if (far < o.half + 34) y += (roadY(o.s) - 0.14 - y) * (1 - smooth(o.half, o.half + 34, far)) * (1 - smooth(o.left ? 130 : 26, o.left ? 190 : 60, d)) * smooth(5, 8, d);
+    }
     // flat ground for the railway and the earth track; the hill of the jump belongs to the track
     for (const [way, wide, high] of [[ride.rail, 4, 0], [ride.trail, 2.4, ride.jump?.high ?? 0]]) {
       if (!way || side < 6 || s < way.from || s > way.to) continue;
