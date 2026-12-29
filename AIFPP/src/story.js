@@ -7,8 +7,12 @@ import { ENDINGS, EVENTS, INCIDENTS, PLACES } from './places.js';
 export const FPS = 30;
 export const LANE = 1.9;
 /** Rear and front of each vehicle, measured from its own origin. */
-export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], doe: [-0.9, 0.9], racer: [-2.1, 2.1], superbike: [-1, 1], loco: [-8.5, 8.5], wagon: [-8, 8], box: [-0.4, 0.4], log: [-0.24, 0.24], ball: [-0.12, 0.12], person: [-0.25, 0.25], dog: [-0.45, 0.45], cow: [-1.15, 1.15], trunk: [-0.35, 0.35], branch: [-0.3, 0.3], barrier: [-0.12, 0.12], heap: [-4.2, 4.2] };
-export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, doe: 0.3, racer: 0.86, superbike: 0.35, loco: 1.5, wagon: 1.45, box: 0.42, log: 1.75, ball: 0.12, person: 0.25, dog: 0.15, cow: 0.36, trunk: 3.7, branch: 1.5, barrier: 1.6, heap: 7.5 };
+export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], doe: [-0.9, 0.9], racer: [-2.1, 2.1], superbike: [-1, 1], biker: [-1.05, 1.05], tractor: [-1.7, 2.05], haywagon: [-2.3, 2.3], loco: [-8.5, 8.5], wagon: [-8, 8], box: [-0.4, 0.4], log: [-0.24, 0.24], ball: [-0.12, 0.12], person: [-0.25, 0.25], dog: [-0.45, 0.45], cow: [-1.15, 1.15], trunk: [-0.35, 0.35], branch: [-0.3, 0.3], barrier: [-0.12, 0.12], heap: [-4.2, 4.2] };
+export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, doe: 0.3, racer: 0.86, superbike: 0.35, biker: 0.42, tractor: 1.02, haywagon: 1.08, loco: 1.5, wagon: 1.45, box: 0.42, log: 1.75, ball: 0.12, person: 0.25, dog: 0.15, cow: 0.36, trunk: 3.7, branch: 1.5, barrier: 1.6, heap: 7.5 };
+/** So many of the looks around during calm riding go to the fuel or the mirror, 0 to 1. */
+const HABIT = 0.14;
+/** How often the left hand lets go and stretches in a long quiet stretch. */
+const STRETCH = 0.4;
 /** Sideways place of the railway where the bike races the train. */
 const RAILS = 19.2;
 const soft = (a, b, x) => {
@@ -103,6 +107,10 @@ function drive(wish, anchor, min, max, end) {
   };
 }
 
+const BIKES = [0x6e1512, 0x14202e, 0x2c4a34, 0xc9b98e, 0x8a4a14, 0x1a1a1c];
+const HELMETS = [0xe8e2d0, 0x1a1a1c, 0xa8281c, 0x2e5a7a, 0xd8a020];
+/** Old cars on a tour. */
+const TOUR = [0xa81414, 0x0c4a2c, 0x1c4f9c, 0xe8e0c8, 0xe0a010, 0x4aa0c8];
 const CAR_COLORS = [0x8c1f1a, 0xb9bfc4, 0x23415f, 0x2a2c2f, 0xd8d5cc, 0x4a5a3a, 0x7a5a2a, 0x5a1f3a];
 
 export function makeRide(plan) {
@@ -122,10 +130,16 @@ export function makeRide(plan) {
   const blinks = [];
   const ride = { plan, place, wide, wet, actors, cues, blinks, tunnel: null, sideRoad: null, bend: null, lowFuel: 1e9, lightsOff: null, drop: null, calm: [], straights: [], radars: [], trail: null, rail: null, jump: null, tumble: null, flicker: null, after: null,
     // used by the scenes in incidents.js
+    habits: [], // what the rider does with a hand: { name, hand, from, to }
     patches: [], holes: [], bridges: [], crossings: [], things: [], open: [], space: [], hops: [], veils: [], puffs: [], glare: [], lamp: [], glareFrom: null };
   const pin = (t) => Object.entries(rest).forEach(([name, v]) => keys[name].push([t, v]));
   // its own random numbers, so that the rest of the ride stays as it is
   const mood = random(plan.seed ^ 0x51ed27);
+  const habit = random(plan.seed ^ 0x2c9a41);
+  const luck = random(plan.seed ^ 0x6e13b7);
+  const fidget = random(plan.seed ^ 0x35c1d9);
+  /** The left hand goes up and greets back. */
+  const greet = (from, to) => ride.habits.push({ name: 'greets a biker', hand: 'greet', from, to });
   const FRONT = { yaw: 0, pitch: -0.17, zoom: 1 };
   /**
    * The rider looks somewhere: one even movement, then the head stays still until the next one.
@@ -216,7 +230,9 @@ export function makeRide(plan) {
   keys.speed.push([0, 0], [2.6, 0], [5, c * 0.5], [5.4, c * 0.52], [7.6, c * 0.85], [9.3, c]);
   keys.x.push([0, 2.7], [2.6, 2.7], [5.1, LANE]);
   keys.yaw.push([0, 0]);
-  keys.pitch.push([0, -0.44], [1.2, -0.44], [2, -0.17], [8, -0.17]);
+  // the eyes are on the key and the meter until the engine runs
+  cue('key', KEY);
+  keys.pitch.push([0, -0.44], [1.35, -0.44], [2.05, -0.17], [8, -0.17]);
   keys.rough.push([0, 0]);
   keys.gust.push([0, 0]);
   keys.zoom.push([0, 1]);
@@ -309,10 +325,84 @@ export function makeRide(plan) {
       cue('thump', down);
       return down - t0 + 3.3;
     },
+    // three versions: a car with its horn, a biker or two who greet, a tour of old cars
     oncoming(t0) {
-      add('car', { dir: -1, s: oncoming(t0 + 3, 21), x: () => -2, on: [t0 - 6, t0 + 8] });
-      cue('horn-pass', t0 + 1);
-      return 4.6;
+      const any = (list) => list[Math.floor(luck() * list.length)];
+      const kind = wet ? 'horn' : any(['horn', 'biker', 'biker', 'tour']);
+      if (kind === 'horn') {
+        add('car', { dir: -1, s: oncoming(t0 + 3, 21), x: () => -2, on: [t0 - 6, t0 + 8] });
+        cue('horn-pass', t0 + 1);
+        return 4.6;
+      }
+      if (kind === 'biker') {
+        const m = t0 + 4.2;
+        const n = any([1, 1, 2]);
+        for (let i = 0; i < n; i++) {
+          const meet = m + i * 0.95;
+          add('biker', { dir: -1, color: any(BIKES), outfit: Math.floor(luck() * 3), helmet: any(HELMETS), bags: luck() < 0.6, greet: [meet - 1.35, meet + 0.6], look: -1, s: oncoming(meet, 8.5), x: () => (i ? -1.9 : -1.35), on: [t0 - 5, meet + 5] });
+          cue('flyby', meet, { speed: 8.5 + (c * 0.72) / 3.6, rate: 1.1 + 0.3 * luck(), gain: -1 });
+        }
+        // we slow down a little, greet with the hand and the horn, and look after them
+        greet(m - 1.2, m + 0.8 + (n - 1) * 0.8);
+        at('speed', t0, [[0.8, c], [3, c * 0.72], [4.4, c * 0.74], [7, c]]);
+        head(m, [[-1.6, { yaw: 0.13, zoom: 1.5 }], [-0.45, { yaw: 0.42 }], [0.35 + (n - 1) * 0.8, {}]]);
+        cue('beep', m - 0.7, { gain: -7 });
+        return 7 + (n - 1) * 0.7;
+      }
+      const n = any([3, 4, 5]);
+      const first = Math.floor(luck() * TOUR.length);
+      for (let i = 0; i < n; i++) {
+        const meet = t0 + 3.6 + i * 0.62;
+        add('racer', { dir: -1, color: TOUR[(first + i * 5) % TOUR.length], number: 1 + Math.floor(luck() * 98), design: Math.floor(luck() * 3), s: oncoming(meet, 15), x: () => -1.95, on: [t0 - 5, meet + 4] });
+        cue('flyby', meet, { speed: 15 + c / 3.6, rate: 1.35 + 0.3 * luck(), gain: -4 });
+      }
+      cue('horn-pass', t0 + 2.2, { gain: -5 });
+      head(t0, [[1.9, { yaw: 0.16, zoom: 1.15 }], [3.6 + n * 0.5, {}]]);
+      return 5.2 + n * 0.62;
+    },
+    // they come up in the mirror and go past one by one; the last one stays beside us, looks over and greets
+    bikers(t0) {
+      const n = pick([2, 3, 3, 4]);
+      for (let i = 0; i < n; i++) {
+        const t1 = t0 + i * 1.5;
+        const last = i === n - 1;
+        const way = last ? [[-4, -95], [0, -34], [2.4, -7], [3.6, 1.6], [4.4, 3.9], [6, 4.8], [7.3, 12], [9, 34], [13, 130]] : [[-4, -95], [0, -34], [2.4, -7], [3.6, 3], [5, 15], [7.4, 40], [11, 110]];
+        add('biker', { color: pick(BIKES), outfit: Math.floor(rnd() * 3), helmet: pick(HELMETS), bags: rnd() < 0.6, look: 1, greet: last ? [t1 + 4.1, t1 + 6] : undefined, s: ahead(t1, way, 0.3, 1.9), x: last ? curve([[t1 + 6.3, -1.25], [t1 + 8.2, LANE - 0.5]]) : curve([[t1 + 4.2, i % 2 ? -1.8 : -1.3], [t1 + 6, i % 2 ? 1.1 : 2.1]]), on: [t1 - 4, t1 + 12] });
+        cue('flyby', t1 + 3.4 + (last ? 0.8 : 0), { speed: last ? 3.5 : 8, rate: rr(1.05, 1.35), gain: last ? -4 : -1 });
+      }
+      const m = t0 + (n - 1) * 1.5 + 4.4;
+      at('x', t0, [[1.4, LANE], [3, LANE + 0.45], [m - t0 + 1.6, LANE + 0.4], [m - t0 + 3.4, LANE]]);
+      at('speed', t0, [[1.4, c], [3, c * 0.92], [m - t0 + 1.4, c * 0.92], [m - t0 + 3.6, c]]);
+      head(m, [[-0.5, { yaw: 0.42, pitch: -0.1 }], [1.6, {}]]);
+      greet(m + 0.05, m + 2);
+      cue('beep', m + 0.8, { gain: -7 });
+      return m - t0 + 4.4;
+    },
+    // slow and wide, with hay: we wait behind it, it indicates and turns into its field
+    tractor(t0) {
+      const m = t0 + 9.4; // we ride past the way into the field
+      const turn = m - 3.5; // it begins to turn
+      const R = 6.5;
+      ride.open.push({ at: m, off: 0, half: 5, left: false });
+      ride.patches.push({ kind: 'earth', at: m, off: -2.6, long: 5.2, x0: 4.1, x1: 26 });
+      ride.straights.push([m - 8, m + 1]);
+      // the way it drives, in metres: straight on, a quarter of a circle, and straight into the field
+      const gone = curve([[turn - 14, -14 * 8.6], [turn - 1.6, -1.6 * 8.6 + 1], [turn, 0], [turn + 2, 10], [turn + 8, 38]]);
+      const path = (u) => {
+        const a = Math.min(Math.PI / 2, Math.max(0, u / R));
+        const more = Math.max(0, u - (R * Math.PI) / 2);
+        return { s: Math.min(0, u) - R + R * Math.sin(a), x: 1.95 + R * (1 - Math.cos(a)) + more, a };
+      };
+      for (const [kind, back] of [['tractor', 0], ['haywagon', 4.4]]) {
+        const p = (t) => path(gone(t) - back);
+        add(kind, { crossing: true, blinks: true, color: pick([0xb03a1e, 0x2f6a34, 0x2a5a8c]), s: (r) => (t) => r.bikeS(m) + p(t).s, x: (t) => p(t).x, y: (t) => shoulder(p(t).x) + 0.015, swing: (t) => -p(t).a, on: [t0 - 7, m + 2.5] });
+      }
+      cue('tractor', t0 + 2.4, { length: 8.2 });
+      at('speed', t0, [[0, c], [3.4, c * 0.46], [m - t0 - 2.2, c * 0.42], [m - t0 - 1, c * 0.48], [m - t0 + 3, c]]);
+      at('x', m, [[-3, LANE], [-0.7, 0.9], [0.3, 0.9], [2.2, LANE]]);
+      head(m, [[-1.5, { yaw: -0.42 }], [-0.2, {}]]);
+      cue('beep', m - 0.9, { gain: -7 });
+      return 13;
     },
     overtake(t0) {
       const kind = pick(['van', 'van', 'car']);
@@ -921,7 +1011,16 @@ export function makeRide(plan) {
     for (let q = t0 + rr(2, 3.5); q < end - 2.5; q += rr(2.8, 4.6)) at('x', q, [[0, LANE + rr(-0.28, 0.24)]]);
     for (let q = t0 + rr(1.5, 5); q < end - 6; q += rr(9, 15)) {
       const side = ['cliff', 'coast'].includes(place.land) ? (rnd() < 0.8 ? 1 : -1) : pick([-1, 1]);
-      head(q, [[0, { yaw: -side * rr(0.3, 0.75), pitch: rr(-0.12, -0.03), zoom: rr(1, 1.12) }, true], [rr(2.4, 3.4), {}, true]]);
+      const look = { yaw: -side * rr(0.3, 0.75), pitch: rr(-0.12, -0.03), zoom: rr(1, 1.12) };
+      const back = rr(2.4, 3.4);
+      // now and then the fuel or the mirror instead, and nothing happens: so these looks do not announce an accident
+      if (habit() < HABIT) lookAway(q + 2.6, 1.6 + 0.6 * habit(), habit() < 0.55 ? 'fuel' : 'mirror');
+      else head(q, [[0, look, true], [back, {}, true]]);
+    }
+    // on a long quiet stretch the left hand lets go for a moment and stretches. Several times are tried, see `habits` below
+    if (len > 8 && fidget() < STRETCH) {
+      const tries = Array.from({ length: 6 }, () => t0 + 1.5 + fidget() * (len - 7));
+      ride.habits.push({ name: 'stretches the left hand', hand: 'stretch', from: tries[0], to: tries[0] + 2.4, tries });
     }
     // cars that come towards us and simply go past; the wide road has its own traffic
     if (!wide) for (let m = t0 + rr(3.5, 7); m < end - 5; m += rr(4.5, 10)) {
@@ -1122,6 +1221,30 @@ export function makeRide(plan) {
       return s < from ? lane(q) : start + line + (tilt - 0.02) * (s - from) - ride.roadX(s);
     };
   } else ride.bikeX = lane;
+  // a hand leaves the bar only when the road is straight, nobody brakes, and the eyes are not somewhere else
+  const steady = (from, to, most) => {
+    const side = (q) => ride.roadX(ride.bikeS(q)) + ride.bikeX(q);
+    for (let q = from - 0.3; q < to + 0.3; q += 0.1) {
+      const push = Math.abs(side(q + 0.3) - 2 * side(q) + side(q - 0.3)) / 0.09 / 9.8;
+      if (push > most || ride.speedKmh(q) - ride.speedKmh(q + 0.2) > 2.2 || ride.panic(q) > 0 || q > ride.hit - 4) return false;
+    }
+    return true;
+  };
+  ride.habits = ride.habits.filter((h) => {
+    if (!h.tries) return steady(h.from, h.to, 0.22);
+    const from = h.tries.find((q) => steady(q, q + 2.4, 0.13) && [0, 0.8, 1.6, 2.4].every((u) => ride.headYaw(q + u) > -0.12 && ride.zoom(q + u) < 1.15));
+    if (from === undefined) return false;
+    Object.assign(h, { from, to: from + 2.4 });
+    return true;
+  });
+  dirt(ride, steady, cue);
+  // what the meter shows: the same old bike, on another day. Little fuel when the petrol sign comes on in this ride,
+  // but also in others, so that it does not tell anything
+  const gauge = random(plan.seed ^ 0x4bd1f3);
+  ride.odometer = 14100 + 850 * gauge();
+  ride.fuel = 1 + Math.floor(gauge() * (ride.lowFuel < 1e8 ? 2 : 6));
+  /** The left hand at the clutch, 0 to 1: when the bike pulls away, at the change of gear that one hears, and when it nearly stops. */
+  ride.clutch = (q) => (q < 6 ? Math.max(soft(1.5, 1.9, q) * (1 - soft(2.5, 3.3, q)), soft(4.8, 5, q) * (1 - soft(5.2, 5.5, q))) : 1 - soft(14, 28, ride.speedKmh(q)));
   ride.fall = (q) => (ride.drop && q > ride.drop.from ? 4.9 * (q - ride.drop.from) ** 2 : 0);
 
   // cars on the other carriageway of the wide road
@@ -1154,6 +1277,75 @@ export function makeRide(plan) {
   }
   ride.shot = (q) => ({ s: ride.bikeS(q), x: ride.bikeX(q) });
   return ride;
+}
+
+/** The start: when the key turns, and when the sound of the starter begins. The engine runs 0.6 s after that. */
+export const KEY = 0.5;
+export const START = 0.6;
+/** Seconds that the hand needs for the visor, and when it moves over it. */
+export const WIPE = { long: 2.1, from: 0.5, to: 1.25 };
+/** Rain or dust slowly collects on the visor of the helmet, until the left hand wipes it clean. It also makes the bike wet. */
+function dirt(ride, steady, cue) {
+  const { plan, place } = ride;
+  const chance = random(plan.seed ^ 0x7d2f15);
+  const STEP = 0.1;
+  const N = Math.ceil(ride.end / STEP) + 2;
+  const land = { desert: 0.028, himalaya: 0.026, countryside: 0.02 }[plan.place] ?? 0.016;
+  const wetSky = { rain: 0.055, storm: 0.07, snow: 0.045 }[plan.weather] ?? 0;
+  const drySky = plan.weather === 'wind' ? land : plan.weather === 'clear' && plan.place === 'desert' ? 0.015 : 0;
+  /** What arrives in one second at second q: [water, dust]. */
+  const falls = (q) => {
+    const s = ride.bikeS(q);
+    if (ride.tunnel && s > ride.tunnel.from && s < ride.tunnel.to) return [-0.03, 0];
+    const v = ride.veil(q);
+    const fast = 0.4 + 0.6 * Math.min(1, ride.speedKmh(q) / 60);
+    return [fast * Math.max(wetSky, 0.13 * (v.rain ?? 0), 0.1 * (v.snow ?? 0)), fast * Math.max(drySky, 0.14 * (v.sand ?? 0))];
+  };
+  const arrives = Array.from({ length: N }, (_, i) => falls(i * STEP));
+  /** A layer that is clean at second `from` and grows from then on. */
+  const layer = (from) => {
+    const list = [[0, 0]];
+    const first = Math.round(from / STEP);
+    for (let i = first; i < N; i++) list.push(list.at(-1).map((v, k) => Math.max(0, v + arrives[i][k] * STEP * (arrives[i][k] > 0 ? 1.15 - v : 1))));
+    return (q) => {
+      const p = Math.max(0, Math.min(list.length - 1.001, q / STEP - first));
+      const i = Math.floor(p);
+      return list[i].map((v, k) => v + (list[i + 1][k] - v) * (p - i));
+    };
+  };
+  const never = layer(0);
+  const layers = [{ from: -1, at: never }];
+  // the hand comes when one sees badly, on a quiet piece of road: once, sometimes twice
+  const most = chance() < 0.35 ? 3 : 2;
+  let next = 9;
+  while (layers.length < most) {
+    const enough = 0.42 + 0.2 * chance();
+    let found;
+    for (let q = next + 3 * chance(); q < ride.endingAt - WIPE.long && !found; q += 0.4) {
+      const busy = ride.habits.some((h) => q < h.to + 2 && q + WIPE.long > h.from - 2) || ride.marks.some((m) => EVENTS[m.name].scare && q < m.to && q + WIPE.long + 1 > m.from);
+      if (busy || Math.max(...layers.at(-1).at(q)) < enough) continue;
+      if (steady(q, q + WIPE.long, 0.15) && [0, 0.7, 1.4, 2.1].every((u) => Math.abs(ride.headYaw(q + u)) < 0.16 && ride.headPitch(q + u) > -0.26 && ride.zoom(q + u) < 1.15 && ride.tuck(q + u) < 0.2)) found = q;
+    }
+    if (!found) break;
+    ride.habits.push({ name: 'wipes the visor', hand: 'wipe', from: found, to: found + WIPE.long });
+    cue('wipe', found + WIPE.from, { length: WIPE.to - WIPE.from });
+    layers.push({ from: found, at: layer(found + (WIPE.from + WIPE.to) / 2) });
+    next = found + 13;
+  }
+  /** The visor at second q. Each kind: [where the hand never comes, before the last wipe, after it]. front: how far the hand is, 0 left to 1 right. */
+  ride.visor = (q) => {
+    const k = layers.findLastIndex((w) => q >= w.from);
+    const [out, was, now] = [never(q), layers[Math.max(0, k - 1)].at(q), layers[Math.max(0, k)].at(q)];
+    const u = k > 0 ? q - layers[k].from : 9;
+    return { water: [out[0], was[0], now[0]], dust: [out[1], was[1], now[1]], front: -0.12 + 1.24 * Math.min(1, Math.max(0, (u - WIPE.from) / (WIPE.to - WIPE.from))), smear: k > 0 && u > WIPE.from ? Math.exp(-Math.max(0, u - WIPE.to) / 1.6) : 0 };
+  };
+  // the bike gets wet faster than the visor and dries slowly
+  const wet = [0];
+  for (let i = 0; i < N; i++) wet.push(Math.max(0, Math.min(1, wet[i] + (arrives[i][0] > 0 && plan.weather !== 'snow' ? arrives[i][0] * 1.5 : -0.012) * STEP)));
+  // it already rained while the bike stood there
+  const start = ['rain', 'storm'].includes(plan.weather) ? 0.45 : 0;
+  ride.wet = (q) => Math.min(1, start + wet[Math.max(0, Math.min(N, Math.round(q / STEP)))]);
+  ride.rains = start > 0 || ride.veils.some((v) => v.kind === 'rain');
 }
 
 /** Finds everything that would look wrong. An empty list means that the ride is good. */
@@ -1208,7 +1400,7 @@ const closest = (ride, a) => {
   return t;
 };
 /** Can the rider see the actor, or does a truck hide it? */
-function visible(ride, a, t) {
+export function visible(ride, a, t) {
   const s = ride.bikeS(t);
   const ds = a.s(t) - (a.side ? 0 : 2.2) - s;
   if (ds < 0) return true;

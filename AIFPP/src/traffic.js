@@ -7,6 +7,7 @@ import { box, capsule, smax, smin, solid } from './shapes.js';
 import { withScan } from './surface.js';
 import { ball, barrier, box as carton, branch, cow, dog, heap, load, log, person, trunk } from './things.js';
 import { loco, racer, superbike, wagon } from './special.js';
+import { biker, haywagon, tractor } from './travellers.js';
 
 export const dark = () => mat(0x161616, 0.75);
 export const glass = () => mat(0x0a0d11, 0.05, 0.3);
@@ -375,4 +376,4 @@ function rock(spec) {
   return g;
 }
 
-export const buildVehicle = (spec) => ({ car, van, truck, deer, doe, rock, racer, superbike, loco, wagon, ball, barrier, box: carton, branch, cow, dog, heap, log, person, trunk })[spec.kind](spec);
+export const buildVehicle = (spec) => ({ car, van, truck, deer, doe, rock, racer, superbike, biker, tractor, haywagon, loco, wagon, ball, barrier, box: carton, branch, cow, dog, heap, log, person, trunk })[spec.kind](spec);

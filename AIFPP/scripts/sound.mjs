@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ffmpeg } from './computer.mjs';
-import { curve, makeRide, random } from '../src/story.js';
+import { START, curve, makeRide, random } from '../src/story.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const musicFolder = path.join(root, 'music');
@@ -49,6 +49,7 @@ const CUES = {
   'car-fast': { clip: 'car-fast', from: 8, length: 6, level: -17, in: 0.8, out: 1.5 },
   'truck-pass': { clip: 'truck', from: 28, length: 5, level: -16, in: 2, out: 2 },
   'truck-near': { clip: 'truck', from: 26, gain: -2, in: 2, out: 0.3 },
+  tractor: { clip: 'truck', from: 26, rate: 0.72, gain: -5, in: 2.5, out: 1.8 },
   'skid-short': { clip: 'skid-short', from: 18, length: 1.5, gain: -3, in: 0.03, out: 0.25 },
   'skid-long': { clip: 'skid-long', from: 3.4, level: -18, in: 0.06, out: 0.12 },
   'side-swipe': { clip: 'side-swipe', from: 0, length: 4, level: -19, untilHit: true },
@@ -63,6 +64,7 @@ const CUES = {
   stones: { clip: 'stones', from: 2.4, length: 3, level: -17, untilHit: true },
   gust: { clip: 'wind-gusty', from: 6, length: 3, level: -18, in: 0.35, out: 1.4 },
   bumps: { clip: 'hit-3', bumps: true, level: -21 },
+  key: { clip: 'hit-3', from: 0, length: 0.1, level: -23, rate: 2.3, out: 0.07 },
   'lamp-off': { clip: 'hit-3', from: 0, length: 0.14, level: -20, rate: 1.7, out: 0.1 },
   steps: { clip: 'gallop', from: 8.6, length: 2.6, level: -30, rate: 0.55, in: 0.3, out: 0.8 },
   sparks: { clip: 'sparks', from: 0.5, level: -19, in: 0.04, untilHit: true },
@@ -130,7 +132,8 @@ export function makeSound(plan, out) {
   const loop = looper(clip('engine-3'), 0.4, 11, 0.5);
   const first = curve([[0, 1], [3, 1], [4.4, 0]]);
   const second = curve([[3, 0], [4.2, 1]]);
-  add(eng, 0, 4.4, (t) => at(e2, t * SR) * first(t) * db(-1));
+  // first the key, then the starter: the sound begins later than the picture
+  add(eng, START, 4.4, (t) => at(e2, (t - START) * SR) * first(t) * db(-1));
   let p = 0;
   const stop = ride.safe ? end : hit;
   add(eng, 3, stop, (t) => {
@@ -240,6 +243,15 @@ export function makeSound(plan, out) {
     });
   };
   const made = {
+    // the glove on the visor: a soft rub
+    wipe: (t, { length }) => {
+      let low = 0;
+      add(fx, t, Math.min(hit, t + length), (q) => {
+        const u = (q - t) / length;
+        low += 0.16 * (rnd() * 2 - 1 - low);
+        return 0.16 * low * Math.max(0, Math.sin(Math.PI * u)) ** 0.7 * (1 + 0.35 * Math.sin(q * 95));
+      });
+    },
     flyby,
     // the light hits the eyes: a soft high rush
     flash: (t) => (burst(t, 0.4, 0.2, 5, 0.22), tones(fx, t + 0.1, 0.9, [2350, 3140], 0.018, 0.3)),

@@ -6,7 +6,10 @@
     "start": "node scripts/server.mjs",
     "create": "node scripts/create.mjs",
     "hook": "node scripts/make-hook.mjs",
-    "check": "node scripts/check-rides.mjs"
+    "check": "node scripts/check-rides.mjs",
+    "surprise": "node scripts/check-surprise.mjs",
+    "traffic": "node scripts/check-traffic.mjs",
+    "rider": "node scripts/check-rider.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

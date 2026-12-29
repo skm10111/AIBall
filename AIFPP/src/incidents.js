@@ -146,13 +146,14 @@ export function makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue,
     },
     flood(t0, crash) {
       const m = t0 + 3.4 + (crash ? rr(0.6, 1.4) : 0);
-      const slow = 0.66;
-      at('speed', m, [[-1.5, c], [-0.1, c * slow]]);
-      patch('water', m, 0, crash ? 60 : 34, -7, 7, { deep: true });
-      cue('skid-short', m - 1.3, { gain: -5 });
+      // the last time nobody sees it in time: full speed into the water, and the tyres float
+      const slow = crash ? 0.94 : 0.66;
+      at('speed', m, [[crash ? -0.3 : -1.5, c], [-0.1, c * slow]]);
+      patch('water', m, 0, crash ? 46 : 34, -7, 7, { deep: true });
+      if (!crash) cue('skid-short', m - 1.3, { gain: -5 });
       cue('splash', m);
-      spray(m, m + (crash ? 2.6 : 34 / (v * slow)), 1.5);
-      return done(t0, crash, slip(m + (crash ? 1.3 : 0.5), crash, { slow }));
+      spray(m, m + (crash ? 1.7 : 34 / (v * slow)), crash ? 2.6 : 1.5);
+      return done(t0, crash, slip(m + (crash ? 0.35 : 0.5), crash, { slow }));
     },
     oil(t0, crash) {
       const m = t0 + 3.4 + (crash ? rr(1, 2) : 0);
@@ -168,8 +169,14 @@ export function makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue,
     gravel(t0, crash) {
       const m = t0 + 3.8 + (crash ? rr(0.4, 1.2) : 0);
       patch('gravel', m, 0, 24, -0.2, 4.4);
-      prop('works', m, -34);
-      for (const u of [-9, -2, 5, 12, 19]) prop('cone', m, u, { x: 4.6 });
+      if (crash) {
+        // no sign, and a van in front hides it: the stones come out from under its wheels
+        add('van', { color: 0xd8d5cc, s: ahead(m, [[-9, 150], [-4, 40], [-2, 12.5], [0, 11], [1, 13], [3, 24]]), x: () => 2, on: [m - 15, m + 4] });
+        for (const u of [12, 19]) prop('cone', m, u, { x: 4.6 });
+      } else {
+        prop('works', m, -34);
+        for (const u of [-9, -2, 5, 12, 19]) prop('cone', m, u, { x: 4.6 });
+      }
       cue('stones', m, { length: crash ? 2 : 1.2 });
       at('rough', m, [[-0.1, 0], [0.1, 0.7], [1, 0.6], [1.5, 0]]);
       return done(t0, crash, slip(m + 0.25, crash));
@@ -220,23 +227,23 @@ export function makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue,
     },
     glare(t0, crash) {
       const m = t0 + 5 + (crash ? rr(0, 1.2) : 0);
-      const u = crash ? 0.2 : 0.95;
+      const u = crash ? 0.5 : 0.95; // the eyes see again so long before it
       ride.glare.push(...[[-u - 1.15, 0], [-u - 0.85, 1], [-u - 0.12, 1], [-u + 0.1, 0]].map(([q, k]) => [m + q, k]));
       cue('flash', m - u - 1.1);
       ride.glareFrom = ride.glareFrom ?? 'sun';
       still('van', m, crash ? 3.95 : 0, 2.2, { last: crash, brake: [m - 7, m + 9], on: [m - u - 0.7, m + 3] });
-      return crash ? into(m, LANE - 0.2, { lead: 0.16, slow: 0.92 }) : around(m, -0.95, { lead: 0.95 }) - t0;
+      return crash ? into(m, LANE - 0.3, { lead: 0.26, slow: 0.86 }) : around(m, -0.95, { lead: 0.95 }) - t0;
     },
     'high-beam'(t0, crash) {
       const m = t0 + 5.4 + (crash ? rr(0, 1) : 0);
-      const u = crash ? 0.2 : 1.1;
+      const u = crash ? 0.5 : 1.1;
       add('car', { dir: -1, bright: true, s: (r) => (t) => r.bikeS(m - u - 0.3) + (m - u - 0.3 - t) * 23, x: () => (wide ? -10.8 : -2), on: [m - 6, m + 2] });
       ride.glare.push(...[[-u - 1.2, 0], [-u - 0.85, 1], [-u - 0.12, 1], [-u + 0.1, 0]].map(([q, k]) => [m + q, k]));
       cue('flash', m - u - 1.15);
       ride.glareFrom = 'car';
       cue('car-pass', m - u - 2.6, { gain: -3 });
       still('car', m, crash ? 3.6 : 0, 2.2, { last: crash, unlit: true, color: 0x23262a, on: [m - u - 0.7, m + 3] });
-      return crash ? into(m, 1.8, { lead: 0.16, slow: 0.92 }) : around(m, -0.95, { lead: 0.9 }) - t0;
+      return crash ? into(m, 1.7, { lead: 0.26, slow: 0.86 }) : around(m, -0.95, { lead: 0.9 }) - t0;
     },
     headlight(t0, crash) {
       const m = t0 + 5.6 + (crash ? rr(0, 1) : 0);
@@ -350,36 +357,62 @@ export function makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue,
     herd(t0, crash) {
       const m = t0 + 6 + (crash ? rr(0, 0.8) : 0);
       const cow = (gap, x, side, spec = {}) => add('cow', { side: true, turn: (side * Math.PI) / 2, s: (r) => () => r.bikeS(m) + gap, x: (t) => x - side * (t - m) * 0.35, tone: rr(0, 1), on: [m - 9, m + 5], ...spec });
-      if (crash) lookAway(m - 1, 2, 'view');
-      cow(crash ? 1.75 : 0.2, crash ? 1.7 : 3.55, 1, { last: crash });
+      if (crash) {
+        // the eyes are with the cows in the grass on the left; one more walks out on the right
+        lookAway(m - 0.95, 2, 'view', -1);
+        for (const [gap, x] of [[-52, -7.6], [-45, -10.5], [-39, -8.2], [-31, -11.5], [-24, -8.8]]) cow(gap, x, gap % 2 ? 1 : -1, { x: () => x });
+        cow(1.75, 0, 1, { last: true, tone: 0.7, x: curve([[m - 2.7, 5.9], [m - 1.4, 4.2], [m, 1.7], [m + 1, 1.2]]) });
+        cow(4.4, 6.4, 1, { x: () => 6.4 });
+        at('speed', m, [[-0.7, c], [0, c * 0.62]]);
+        at('x', m, [[-0.65, LANE], [0, 1.5]]);
+        cue('skid-long', m - 0.68, { length: 0.7, gain: -2 });
+        cue('moo-far', m - 6, { gain: 1 });
+        cue('moo', m - 0.8);
+        calm(m - 1, m);
+        return m;
+      }
+      cow(0.2, 3.55, 1);
       cow(1.4, -0.95, -1);
-      cow(3.2, crash ? 4.3 : 5.9, 1);
+      cow(3.2, 5.9, 1);
       cow(-1, -3.7, 1);
       cow(5.4, -3.2, -1);
       cow(4.6, 7.6, -1);
-      const slow = crash ? 0.55 : 0.34;
-      at('speed', m, crash ? [[-0.95, c], [0, c * slow]] : [[-2.6, c], [-0.7, c * slow], [0.7, c * slow], [3.2, c]]);
-      at('x', m, crash ? [[-0.8, LANE], [0, 1.5]] : [[-1.7, LANE], [-0.4, 1.32], [0.7, 1.3], [2.2, LANE]]);
-      cue('skid-long', m - (crash ? 0.9 : 2.4), { length: crash ? 0.9 : 1.3, gain: -2 });
+      const slow = 0.34;
+      at('speed', m, [[-2.6, c], [-0.7, c * slow], [0.7, c * slow], [3.2, c]]);
+      at('x', m, [[-1.7, LANE], [-0.4, 1.32], [0.7, 1.3], [2.2, LANE]]);
+      cue('skid-long', m - 2.4, { length: 1.3, gain: -2 });
       cue('beep', m - 1.6, { gain: -1 });
       cue('moo-far', m - 6, { gain: 1 });
-      cue('moo', m - (crash ? 0.8 : 1.1));
-      if (!crash) cue('moo-2', m + 0.9, { gain: -2 });
+      cue('moo', m - 1.1);
+      cue('moo-2', m + 0.9, { gain: -2 });
       calm(m - 1.2, m + 0.6);
-      return crash ? m : m + 3.3 - t0;
+      return m + 3.3 - t0;
     },
     dog(t0, crash) {
       const m = t0 + 6 + (crash ? rr(0, 0.8) : 0);
       const slow = 0.5;
+      if (crash) {
+        // it gives up and falls behind. All is well again, and then a second one runs out on the other side
+        const m1 = m - 3.4;
+        at('speed', m1, [[-2.3, c], [-0.9, c * 0.62], [0.2, c * 0.64], [2.4, c * 0.9]]);
+        add('dog', { s: ahead(m1, [[-2.5, 13], [-1.4, 4], [-0.4, 2.2], [0.4, -0.5], [1.4, -9], [3, -30]], 0.02, 0.95), x: curve([[m1 - 2.5, 5.6], [m1 - 1.2, 3.9], [m1, 3.7], [m1 + 1.4, 4.2]]), on: [m1 - 2.5, m1 + 3] });
+        head(m1, [[-1.5, { yaw: -0.4, pitch: -0.24 }], [0.3, {}]]);
+        cue('bark', m1 - 2, { gain: -4, length: 1.6 });
+        cue('gallop', m1 - 1.3, { gain: -5 });
+        cue('dog-angry', m1 - 0.6);
+        add('dog', { side: true, turn: -Math.PI / 2, s: (r) => () => r.bikeS(m) + 5, x: curve([[m - 1.4, -8.6], [m - 0.6, -1.2], [m - 0.2, 0.3], [m + 2, 0.3]]), on: [m - 1.4, m + 2.4] }); // it stops in the light, and we go around it
+        cue('gallop', m - 0.8, { gain: -2 });
+        cue('bark', m - 0.6, { length: 0.8 });
+        return slip(m - 0.35, true, { slow: 0.9, side: 1 });
+      }
       at('speed', t0, [[0.2, c], [1.8, c * slow], [m - t0 - 0.4, c * slow]]);
       add('dog', { s: ahead(m, [[-4.6, -9], [-3.4, -3.4], [-2.2, 1.6], [-1, 3], [0, 3.6], [1, 4.2], [2.4, 2]], 0.02, 0.95), x: curve([[m - 4.6, 5], [m - 2.6, 3.9], [m - 0.75, 3.7], [m + 0.1, 0.6], [m + 1, -3], [m + 2.4, -6]]), on: [m - 4.6, m + 2.4] });
       head(m, [[-3.1, { yaw: -0.5, pitch: -0.3 }], [-1.2, {}]]);
       for (const u of [3.6, 2.2, 0.8]) cue('gallop', m - u, { gain: -5 });
       cue('bark', m - 4.1, { gain: -4, length: 1.6 });
       cue('dog-angry', m - 2.5);
-      if (!crash) cue('bark', m + 1, { gain: -3, length: 1.9 });
+      cue('bark', m + 1, { gain: -3, length: 1.9 });
       cue('beep', m - 0.5);
-      if (crash) return slip(m - 0.35, true, { slow, side: 1 });
       at('x', m, [[-0.6, LANE], [0.1, 3.1], [0.8, 3], [2.2, LANE]]);
       at('speed', m, [[0.1, c * 0.36], [0.8, c * 0.4], [3, c]]);
       cue('skid-short', m - 0.55);
@@ -413,19 +446,34 @@ export function makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue,
     'pile-up'(t0, crash) {
       const m = t0 + 5 + (crash ? rr(0, 1) : 0);
       const wreck = (kind, gap, x, swing, spec = {}) => add(kind, { parked: true, crossing: true, hazard: true, s: (r) => () => r.bikeS(m) + gap, x: () => x, swing: () => swing, on: [m - 8, m + 4], ...spec });
-      if (crash) lookAway(m - 0.85, 2, 'mirror');
-      wreck('car', crash ? 2.6 : 0, crash ? 1.9 : 3.3, crash ? 1.2 : 0.4, { last: crash, color: 0x2c4a6e });
+      if (crash) {
+        // a truck in front hides them. It pulls out at the last moment, and there they are
+        add('truck', { s: ahead(m, [[-9, 150], [-5, 42], [-3, 17], [-1.6, 13], [0, 15], [2, 30], [4, 60]]), x: curve([[m - 1.75, 2.1], [m - 0.75, -2.15], [m + 3, -2.15]]), on: [m - 15, m + 4] });
+        cue('truck-near', m - 4.5, { length: 4.6, gain: -3 });
+        wreck('car', 2.6, 1.9, 1.2, { last: true, color: 0x2c4a6e });
+        wreck('van', 9, 4.3, -0.35);
+        wreck('car', 7, -6.6, 0.5);
+        return into(m, 1.2, { lead: 0.6, slow: 0.66 });
+      }
+      wreck('car', 0, 3.3, 0.4, { color: 0x2c4a6e });
       wreck('car', 1.5, -3.6, 2.4);
       wreck('van', 9, 3.5, -0.35);
       wreck('car', 8, -3.5, 0.5);
       puff((e) => e.emit(m - 8, m + 3, 12, 3, (tb, h) => ({ s: ride.bikeS(m) + 1.5 + h(0), x: -3.2 + h(1), up: 1, vs: 0.2, vx: 0.4, vy: 1.3 + h(2), size: 0.4, grow: 2.2, alpha: 0.3, color: [0.4, 0.4, 0.42] })));
-      return crash ? into(m, 1.2, { lead: 0.75, slow: 0.6 }) : around(m, -0.15, { lead: 1.2, slow: 0.5, stay: 0.8 }) - t0;
+      return around(m, -0.15, { lead: 1.2, slow: 0.5, stay: 0.8 }) - t0;
     },
     // -------------------------------------------------- the road is blocked
     'fallen-tree': (t0, crash) => block(t0, crash, 5, (m) => {
-      if (crash) lookAway(m - 0.75, 2, 'view');
       ride.open.push({ at: m, off: 0, half: 3, left: false, ground: false });
-      still('trunk', m, crash ? 1.7 : 0, crash ? 2.9 : 3.35, { last: crash });
+      if (!crash) return still('trunk', m, 0, 3.35);
+      // it still stands beside the road. It falls while we look at the land, and we only see the end of it
+      lookAway(m - 0.75, 2, 'view', -1);
+      const down = m - 0.55;
+      const lean = (t) => 1.45 * (1 - Math.min(1, Math.max(0, (t - down + 1.3) / 1.3)) ** 2.2);
+      const root = 4.4; // it turns around its roots
+      still('trunk', m, 1.7, 0, { last: true, x: (t) => 2.9 + root * (1 - Math.cos(lean(t))), y: (t) => root * Math.sin(lean(t)), twist: (t) => [0, 0, -lean(t)] });
+      cue('crack', down - 0.9);
+      cue('thump', down, { gain: 3 });
     }),
     branch(t0, crash) {
       const m = t0 + 3.8 + (crash ? rr(0.4, 1.6) : 0);
@@ -437,9 +485,19 @@ export function makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue,
       return crash ? into(m, 1.4, { lead: 0.35 }) : around(m, -0.95, { lead: 0.95 }) - t0;
     },
     barrier: (t0, crash) => block(t0, crash, 5, (m) => {
-      if (crash) lookAway(m - 0.7, 1.9, 'mirror');
-      still('barrier', m, crash ? 1.5 : 0, 2.35, { last: crash });
-      prop('works', m, crash ? -26 : -40);
+      if (crash) {
+        // it stands along the edge and is in nobody's way, until a gust turns it into the lane
+        const go = m - 1.05;
+        const turned = curve([[go, 0], [go + 0.85, 1]]);
+        still('barrier', m, 1.5, 0, { last: true, x: (t) => 4.75 - 2.4 * turned(t), twist: (t) => [0, (Math.PI / 2) * (1 - turned(t)), 0.05 * Math.sin(turned(t) * 9)] });
+        for (const u of [-10, -5, 7, 12]) prop('cone', m, u, { x: 4.7 });
+        cue('gust', go - 0.25, { gain: 5 });
+        cue('clank', go + 0.25, { gain: -3 });
+        at('gust', go, [[-0.1, 0], [0.25, -0.9], [0.8, 0]]);
+        return;
+      }
+      still('barrier', m, 0, 2.35);
+      prop('works', m, -40);
       for (let i = 0; i < 4; i++) prop('cone', m, 3 + i * 3.4, { x: 0.7 });
     }),
     // -------------------------------------------------- holes and bumps

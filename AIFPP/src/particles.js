@@ -43,8 +43,8 @@ export function buildParticles(scene, ride, look) {
       continue;
     }
     if (a.kind === 'deer' || a.kind === 'dog' || a.side || a.unlit || a.parked) continue;
-    const tail = { car: 2.1, van: 2.4, truck: 1.4, racer: 2, superbike: 0.8, loco: 0, wagon: 0 }[a.kind];
-    const wheel = { car: 0.75, van: 0.8, truck: 0.95, racer: 0.7, superbike: 0.05, loco: 1.4, wagon: 1.4 }[a.kind];
+    const tail = { car: 2.1, van: 2.4, truck: 1.4, racer: 2, superbike: 0.8, biker: 0.9, tractor: 1.6, haywagon: 2.2, loco: 0, wagon: 0 }[a.kind];
+    const wheel = { car: 0.75, van: 0.8, truck: 0.95, racer: 0.7, superbike: 0.05, biker: 0.05, tractor: 0.8, haywagon: 0.8, loco: 1.4, wagon: 1.4 }[a.kind];
     const v = (t) => speedOf(a.s, t);
     if (a.side) continue;
     if (a.onRails) {

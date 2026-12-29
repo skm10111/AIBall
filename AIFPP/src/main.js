@@ -9,10 +9,11 @@ import { GRADE, makeGrade } from './grade.js';
 import { NOISE, V, reseed, smooth } from './kit.js';
 import { makeLook } from './look.js';
 import { buildParticles } from './particles.js';
-import { FPS, HALF, LENGTH, curve, makeRide, turnOf } from './story.js';
+import { FPS, HALF, KEY, LENGTH, START, WIPE, curve, makeRide, turnOf } from './story.js';
 import './shadows.js';
 import { loadScans } from './surface.js';
 import { buildVehicle } from './traffic.js';
+import { VISOR } from './water.js';
 import { buildWeather } from './weather.js';
 import { LAMP_STEP, buildWorld } from './world.js';
 
@@ -44,7 +45,7 @@ if (world.skyline) backdrop.add(world.skyline);
 const weather = buildWeather(scene, ride, look);
 const particles = buildParticles(scene, ride, look);
 const mood = makeGrade(ride);
-const bike = buildBike(env);
+const bike = buildBike(env, { free: ride.habits.some((h) => h.hand), rain: ride.rains });
 bike.sun.color.set(look.light);
 const vehicles = ride.actors.map((spec) => {
   const group = buildVehicle(spec);
@@ -106,7 +107,7 @@ function pose(t) {
   const tuck = T.tuck(t) * (1 - down);
   const climb = Math.atan(slope(T.roadY, s, 2)) + up;
   const brake = (T.speedKmh(t + 0.1) - T.speedKmh(t - 0.1)) / 3.6 / 0.2; // m/s²
-  const running = smooth(0.35, 0.7, t);
+  const running = smooth(START + 0.5, START + 0.85, t);
   const buzz = running * (0.35 + v / 40) * (T.fade && t > T.fade[0] ? 0.8 : 1);
   const fall = T.fall(t);
   const air = T.drop ? smooth(T.drop.from, T.drop.from + 0.25, t) : 0;
@@ -187,9 +188,10 @@ blur.uniforms.world.value = worldTarget.texture;
 blur.uniforms.depth.value = worldTarget.depthTexture;
 blur.uniforms.bike.value = bikeTarget.texture;
 const grade = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, frame: { value: 0 }, fade: { value: 1 }, glare: { value: 0 }, glareAt: { value: new THREE.Vector2(0.6, 0.7) }, glareColor: { value: V(1, 0.93, 0.78) }, lids: { value: 1 }, danger: { value: 0 }, dark: { value: V(...mood.dark) }, bright: { value: V(...mood.bright) }, warm: { value: mood.warm }, colour: { value: mood.colour }, contrast: { value: mood.contrast }, lift: { value: mood.lift } },
+  uniforms: { tDiffuse: { value: null }, frame: { value: 0 }, fade: { value: 1 }, glare: { value: 0 }, glareAt: { value: new THREE.Vector2(0.6, 0.7) }, glareColor: { value: V(1, 0.93, 0.78) }, lids: { value: 1 }, danger: { value: 0 }, dark: { value: V(...mood.dark) }, bright: { value: V(...mood.bright) }, warm: { value: mood.warm }, colour: { value: mood.colour }, contrast: { value: mood.contrast }, lift: { value: mood.lift },
+    water: { value: V(0, 0, 0) }, dust: { value: V(0, 0, 0) }, dustColor: { value: V(1, 1, 1) }, front: { value: 0 }, smear: { value: 0 }, snowy: { value: 0 }, near: { value: 1 }, time: { value: 0 } },
   vertexShader: FLIP,
-  fragmentShader: `varying vec2 u;uniform sampler2D tDiffuse;uniform float frame,fade,lids,glare;uniform vec2 glareAt;uniform vec3 glareColor;${NOISE}${GRADE}void main(){vec3 r=texture2D(tDiffuse,u).rgb;
+  fragmentShader: `varying vec2 u;uniform sampler2D tDiffuse;uniform float frame,fade,lids,glare;uniform vec2 glareAt;uniform vec3 glareColor;${NOISE}${GRADE}${VISOR}void main(){vec3 r=visor(tDiffuse,u);
   if(lids<1.){ // half open eyes see a soft picture
     float w=.026*(1.-lids)*(1.-lids),n0=h(gl_FragCoord.xy)*6.28;for(int i=0;i<20;i++){float a=float(i)*2.4+n0;r+=texture2D(tDiffuse,u+vec2(cos(a),sin(a)*.5625)*w*sqrt(float(i)/20.)).rgb;}r/=21.;}
   if(glare>0.){ // the light fills the eye: a white middle, a veil over everything, rays
@@ -308,21 +310,67 @@ function draw(t) {
   group.rotation.x = p.dive * 0.8;
   const shake = p.buzz * 0.0012;
   group.position.set(shake * wobble(t * 2.1, 2), shake * wobble(t * 2.7, 7) + 0.2 * p.tuck, -0.1 + 0.2 * p.tuck);
-  const kick = Math.exp(-Math.max(0, t - 0.4) * 6) * (t > 0.4 ? 1 : 0);
+  const kick = Math.exp(-Math.max(0, t - START - 0.5) * 6) * (t > START + 0.5 ? 1 : 0);
   group.position.y += kick * 0.006 * Math.sin(t * 60) - 1.3 * (p.over ?? 0);
   // the hands: brakes when the bike slows down hard, bars with every move to the side
   const slowing = -(T.speedKmh(t + 0.12) - T.speedKmh(t - 0.04)) / 3.6 / 0.16;
   const panic = T.panic(t);
   const drift = (T.bikeX(t + 0.12) - T.bikeX(t - 0.04)) / 0.16;
   const swerve = p.v > 3 && !T.flying(t) && !(T.drop && t > T.drop.from - 0.4) ? Math.max(-0.2, Math.min(0.2, -drift * 0.026)) : 0;
-  bike.handle(swerve + panic * (0.2 + 0.035 * wobble(t * 1.7, 4)), Math.max(panic, smooth(3, 7.5, slowing)), panic * wobble(t * 2.4, 6));
-  needle.rotation.y = -bike.angleOf(T.speedKmh(t) + p.buzz * 0.5 * wobble(t, 11));
+  const pull = (T.speedKmh(t + 0.25) - T.speedKmh(t - 0.15)) / 3.6 / 0.4; // m/s², the hand is a little ahead of the bike
+  const brake = Math.max(panic, smooth(2, 7, slowing));
+  const twist = (0.05 * Math.max(-1, Math.min(3.5, pull)) + 0.02 * wobble(t * 0.13, 4)) * smooth(0.5, 1.5, t) * (1 - brake);
+  // the left hand leaves the bar
+  const h = T.habits.find((q) => q.hand && t > q.from && t < q.to);
+  const free = {};
+  if (h?.hand === 'greet') {
+    free.up = smooth(h.from, h.from + 0.6, t) * (1 - smooth(h.to - 0.65, h.to, t));
+    free.open = smooth(0.12, 0.75, free.up);
+    free.wag = 0.13 * free.up ** 3 * Math.sin((t - h.from - 0.5) * 7.2);
+  } else if (h?.hand === 'wipe') {
+    // the back of the glove moves over the glass, from the left to the right
+    const k = smooth(h.from, h.from + WIPE.from + 0.08, t) * (1 - smooth(h.from + WIPE.to, h.to, t));
+    const x = Math.min(0.94, Math.max(0.02, T.visor(t).front));
+    const far = 0.2;
+    free.to = { k, at: [(x - 0.5) * 2 * 0.707 * far, -0.02 - 0.05 * (x - 0.55) ** 2, 0.1 - far], pitch: 1.5, yaw: 0, roll: -0.35 - 0.25 * x, straight: 0.9 };
+    free.open = 0.8 * smooth(0.1, 0.8, k);
+  } else if (t < 1.6) {
+    // the key: turned, then the hand goes to the clutch
+    const k = 1 - smooth(KEY + 0.22, 1.42, t);
+    free.to = { k, at: [-0.075, -0.335, -0.555], pitch: 0.35, yaw: -0.75, roll: 0.25 - 0.6 * smooth(KEY - 0.14, KEY + 0.06, t) };
+    free.open = 0.4 * k;
+  } else if (h) {
+    // stretches the fingers twice, just above the grip
+    const u = (t - h.from) / (h.to - h.from);
+    free.lift = smooth(0, 0.18, u) * (1 - smooth(0.82, 1, u));
+    free.open = free.lift * (0.9 * smooth(0.1, 0.34, u) * (1 - smooth(0.42, 0.56, u)) + 0.75 * smooth(0.52, 0.68, u) * (1 - smooth(0.74, 0.92, u)));
+  }
+  bike.key.rotation.y = 0.75 - 1.5 * smooth(KEY - 0.14, KEY + 0.06, t);
+  bike.fob.rotation.set(0.25 * p.dive + 0.05 * p.buzz * wobble(t * 1.4, 3), 0, 0.12 * wobble(t * 0.7, 1) * Math.min(1, 0.3 + p.v / 15) - p.lean * 0.4);
+  // rain on the bike
+  bike.soak(T.wet(t), Math.max(0, p.s) * 0.006 + t * 0.03);
+  bike.handle({ turn: swerve + panic * (0.2 + 0.035 * wobble(t * 1.7, 4)), brake, clutch: Math.max(panic, T.clutch(t)), twist, shake: panic * wobble(t * 2.4, 6), ...free });
+  // the key wakes the meter: lamps, light, and the needle goes once around
+  const awake = smooth(KEY, KEY + 0.12, t);
+  const test = t > KEY + 0.05 && t < 1.55;
+  needle.rotation.y = -bike.angleOf(T.speedKmh(t) + 150 * smooth(KEY + 0.1, KEY + 0.48, t) * (1 - smooth(KEY + 0.52, KEY + 1.05, t)) + p.buzz * 0.5 * wobble(t, 11));
   const blink = T.blinks.some(([a, b]) => t > a && t < b) && t % 0.7 < 0.38;
-  lights[0].emissiveIntensity = blink ? 3.2 : 0.05;
+  lights[0].emissiveIntensity = blink || test ? 3.2 : 0.05;
   const low = t > T.lowFuel;
   const signOn = low && (t - T.lowFuel) % 0.7 < 0.42;
-  lights[1].emissiveIntensity = signOn ? 3.4 : 0.05;
+  lights[1].emissiveIntensity = signOn || test ? 3.4 : 0.05;
   bike.petrol.visible = low;
+  bike.display.visible = !low;
+  bike.count(T.odometer + Math.max(0, p.s) / 1000, T.fuel);
+  // the meter has its own light in the dark
+  const dusk = Math.max(look.night ? 1 : 0, deep * 0.6) * (1 - dead * 0.5) * awake;
+  for (const l of bike.dash) {
+    l.visible = dusk > 0;
+    l.intensity = 0.02 * dusk;
+  }
+  bike.dial.emissiveIntensity = (0.16 + 0.07 * dusk) * (0.12 + 0.88 * awake) + 0.12 * awake * (1 - smooth(KEY + 0.15, KEY + 0.9, t));
+  bike.dial.emissive.setRGB(1, 1 - 0.14 * dusk, 1 - 0.36 * dusk);
+  bike.display.material.color.setScalar((look.night ? 0.75 : 1) * (0.03 + 0.97 * awake));
   bike.petrol.material.color.setScalar(signOn ? 1.7 : 0.16);
   bike.scene.environmentIntensity = look.ambient * 1.25 * (1 - 0.86 * deep) * (1 - 0.8 * dead) + flash * 2;
   bike.scene.environmentRotation.y = -(cam.rotation.y - T.headYaw(t));
@@ -370,6 +418,17 @@ function draw(t) {
   blur.uniforms.frame.value = grade.uniforms.frame.value = frame % 97;
   grade.uniforms.danger.value = T.survived ? 0 : lying(t) ? 0.45 : smooth(T.HIT - 0.9, T.HIT - 0.1, t);
   grade.uniforms.glare.value = T.glareAt(t);
+  // the visor. When the eyes go to something small and near, one sees less of what is on it
+  const visor = T.visor(t);
+  const light = (look.night ? 0.16 : plan.time === 'sunset' ? 0.62 : 0.8) * (1 - 0.75 * deep);
+  Object.assign(grade.uniforms.near, { value: lying(t) ? 0 : 1 - 0.75 * smooth(1.3, 3, T.zoom(t)) });
+  grade.uniforms.water.value.set(...visor.water);
+  grade.uniforms.dust.value.set(...visor.dust);
+  grade.uniforms.dustColor.value.set(light, light * 0.86, light * 0.68);
+  grade.uniforms.front.value = visor.front;
+  grade.uniforms.smear.value = visor.smear;
+  grade.uniforms.snowy.value = plan.weather === 'snow' ? 0.75 : 0;
+  grade.uniforms.time.value = t;
   if (T.glareFrom) {
     // where the sun or the headlights are in the picture
     const car = T.glareFrom === 'car' && vehicles.find((v) => v.spec.bright && v.spec.dir < 0 && t < v.spec.on[1] && v.spec.s(t) > p.s);
