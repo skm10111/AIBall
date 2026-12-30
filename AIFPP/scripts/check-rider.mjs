@@ -4,7 +4,7 @@
 // (--close = only the bike and the hands, larger; --seed 5 = another ride). The same words give the same ride, so before and after can be compared.
 import { EVENTS, PLACES } from '../src/places.js';
 import { makePlan } from '../src/planner.js';
-import { makeRide, problemsOf } from '../src/story.js';
+import { RIDING, makeRide, problemsOf } from '../src/story.js';
 import { drawSheet } from './sheet.mjs';
 
 const VIDEOS = 100;
@@ -15,13 +15,19 @@ const middle = (l) => [...l].sort((a, b) => a - b)[Math.floor(l.length / 2)];
 
 /** The same sums as in main.js: how hard the hands brake, and how far the bike leans. */
 const slowing = (r, t) => -(r.speedKmh(t + 0.12) - r.speedKmh(t - 0.04)) / 3.6 / 0.16;
-const lean = (r, t) => {
-  const side = (q) => r.roadX(r.bikeS(q)) + r.bikeX(q);
-  return Math.min(0.4, Math.abs((side(t + 0.3) - 2 * side(t) + side(t - 0.3)) / 0.09) / 9.8);
+const lean = (r, t) => Math.min(0.4, Math.abs(r.push(t)));
+/** How far the eyes are to the side of the road. In a hairpin the road 15 m ahead is far to the left or right, and looking there is no look away. */
+const aside = (r, t) => {
+  const s = r.bikeS(t);
+  const [here, there] = [r.where(s, r.bikeX(t)), r.where(s + 15, r.bikeX(t))];
+  const off = Math.atan2(there.x - here.x, here.z - there.z) - here.heading;
+  const road = -Math.atan2(Math.sin(off), Math.cos(off)); // yaw: left is +
+  const yaw = r.headYaw(t);
+  return Math.max(0, yaw - Math.max(0, road), Math.min(0, road) - yaw);
 };
 /** What can be seen of the rider at second t. */
 const DOES = {
-  'looks at the land': (r, t) => Math.abs(r.headYaw(t)) > 0.25 && r.zoom(t) < 1.4,
+  'looks at the land': (r, t) => aside(r, t) > 0.25 && r.zoom(t) < 1.4,
   'looks into the mirror': (r, t) => r.zoom(t) > 2.4 && Math.abs(r.headYaw(t)) > 0.3,
   'looks at the fuel': (r, t) => r.headPitch(t) < -0.35 && r.zoom(t) > 4,
   'fingers on the brake': (r, t) => slowing(r, t) > 3.6,
@@ -40,7 +46,7 @@ function measure() {
     const ride = makeRide(plan);
     const done = new Set();
     let [quiet, longest, away] = [0, 0, 0];
-    for (let t = 9.6; t < ride.endingAt; t += STEP) {
+    for (let t = RIDING; t < ride.endingAt; t += STEP) {
       let busy = false;
       for (const [name, is] of Object.entries(DOES)) if (is(ride, t)) {
         done.add(name);
@@ -55,7 +61,7 @@ function measure() {
       longest = Math.max(longest, quiet);
       const turn = Math.hypot(ride.headYaw(t + STEP) - ride.headYaw(t), ride.headPitch(t + STEP) - ride.headPitch(t)) / STEP;
       if (turn > 4) fast.push(`seed ${plan.seed}, ${t.toFixed(1)} s: ${turn.toFixed(1)} rad/s`);
-      away = Math.abs(ride.headYaw(t)) > 0.25 || ride.headPitch(t) < -0.35 ? away + STEP : 0;
+      away = aside(ride, t) > 0.25 || ride.headPitch(t) < -0.35 ? away + STEP : 0;
       if (away > 4.5 && away - STEP <= 4.5) long.push(`seed ${plan.seed}, ${t.toFixed(1)} s`);
     }
     for (const d of done) shows[d] = (shows[d] ?? 0) + 1;
@@ -73,7 +79,7 @@ function measure() {
 
 /** What to draw: the ordinary moment that contains it, and how strong it is at second t. `at`: fixed seconds. `calm`: the eyes are on the road. */
 const SHOW = {
-  start: { at: [0.3, 1, 1.8, 2.6, 3.4, 4.4, 5.6, 7.5] },
+  start: { at: [0.2, 0.6, 1, 1.5, 2, 2.8, 4, 6] },
   ride: { event: 'view', calm: true },
   land: { event: 'view', best: (r, t) => Math.abs(r.headYaw(t)) },
   brake: { event: 'near-miss', best: slowing },

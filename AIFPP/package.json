@@ -9,7 +9,11 @@
     "check": "node scripts/check-rides.mjs",
     "surprise": "node scripts/check-surprise.mjs",
     "traffic": "node scripts/check-traffic.mjs",
-    "rider": "node scripts/check-rider.mjs"
+    "rider": "node scripts/check-rider.mjs",
+    "roads": "node scripts/check-roads.mjs",
+    "funny": "node scripts/check-funny.mjs",
+    "clean": "node scripts/clean.mjs",
+    "speed": "node scripts/speed.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

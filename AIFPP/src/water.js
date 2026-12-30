@@ -54,7 +54,7 @@ export const VISOR = `uniform vec3 water,dust,dustColor;uniform float front,smea
 const vec2 PX=vec2(1080.,1920.);
 /** The part that the hand can reach: a wide band, bent like the way of an arm. */
 float band(vec2 p){float e=.03*(n(p*vec2(9.,14.))-.5);float y=p.y-.565+.22*(p.x-.55)*(p.x-.55);return smoothstep(.235,.185,abs(y)+e)*smoothstep(.0,.08,p.x+e)*smoothstep(1.,.9,p.x+e);}
-float passed(vec2 p){return smoothstep(.02,-.03,p.x-front-(p.y-.565)*.7);}
+float passed(vec2 p){return smoothstep(.02,-.03,p.x-front-(p.y-.565)*1.1);}
 float level(vec3 v,vec2 p){return clamp(mix(v.x,mix(v.y,v.z,passed(p)),band(p)),0.,1.);}
 /** Fewer in the middle, so that the road stays free. */
 float thick(vec2 p){return mix(.5,1.,smoothstep(.12,.5,length((p-vec2(.5,.55))*vec2(.8,1.))));}

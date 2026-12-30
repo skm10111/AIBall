@@ -14,7 +14,7 @@ const paint = (geometry, color) => {
   return g;
 };
 
-export function buildProps({ scene, ride, look, place, land, sea, inTunnel, strip, flat, steel, NEAR, FINISH, TUNNEL, steep, wide, m4 }) {
+export function buildProps({ scene, ride, look, place, land, sea, inTunnel, strip, flat, steel, NEAR, TUNNEL, steep, wide, m4 }) {
   const { roadX, roadY, sideRoad, bend } = ride;
   const e = new THREE.Euler();
   const qn = new THREE.Quaternion();
@@ -30,6 +30,10 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     if (d > 0 && ride.trail && s > ride.trail.from - 25 && s < ride.trail.to + 12 && d < ride.trail.x(s) + 5.5) return false;
     if (d > 0 && ride.rail && s > ride.rail.from && Math.abs(d - ride.rail.x(s)) < 7) return false;
     if (d > 0 && ride.radars.some((r) => s > r.s - 60 && s < r.s + 3 && d < 11)) return false;
+    if (ride.viaduct && s > ride.viaduct.from - 6 && s < ride.viaduct.to + 6 && Math.abs(d) < 15) return false;
+    if (ride.pins && s < ride.pins.clear && s > ride.join && Math.abs(d) < 9) return false;
+    if (ride.avenue && s > ride.avenue.from - 8 && s < ride.avenue.to + 8 && Math.abs(d) < 13) return false;
+    if (ride.roads.length && ride.close(roadX(s) + d, -s, 1.8)) return false;
     return true;
   };
 
@@ -133,12 +137,20 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
   const solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
   const stoneMat = withScan(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), 'rock', { size: 1.6, bumps: 1.3, grain: look.snow > 0.6 ? 0.35 : 0.85 });
   const amount = { broad: 30, dense: 150, pine: steep ? 46 : 40, palm: 9, cactus: 12, few: 5 }[place.trees];
+  /** Places for `count` things beside 80 m of a road. Only our own one has no `road`. */
+  let road = null;
   const spread = (s0, count, near, reach, power = 1.4) => {
     const items = [];
     for (let i = 0; i < count; i++) {
       const s = s0 + rnd() * 80;
       const side = rnd() < (steep ? 0.72 : 0.5) ? -1 : 1;
       const d = side * ((wide && side < 0 ? 14 : 0) + near + rnd() ** power * reach);
+      if (road) {
+        const p = road.at(s, d);
+        const side = p.x - roadX(-p.z);
+        if (Math.abs(side) > (wide && side < 0 ? 24 : ride.pins ? 9 : 12) && free(-p.z, side)) items.push({ s: -p.z, x: p.x, y: land(p.x, -p.z), d });
+        continue;
+      }
       if (!free(s, d)) continue;
       const x = roadX(s) + d;
       const y = land(x, s);
@@ -147,7 +159,11 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     }
     return items;
   };
-  for (let s0 = -40; s0 < NEAR + 250; s0 += 80) {
+  const blocks = [];
+  for (let s0 = -40; s0 < NEAR + 250; s0 += 80) blocks.push([null, s0]);
+  for (const r of ride.roads) if (r.name !== 'ramp') for (let u = Math.max(r.from, -160); u < Math.min(r.to, (ride.ramp?.curve ?? 1e4) + 420); u += 80) blocks.push([r, u]);
+  for (const [r, s0] of blocks) {
+    road = r;
     stamp((one.stoneMade ??= one.stone()), stoneMat, spread(s0, place.land === 'plain' ? 5 : 26, 7.6, 40, 1.8).map((q) => ({ ...q, k: rr(0.3, 1.5) * (Math.abs(q.d) > 14 ? 1.7 : 0.7) })));
     if (['pine', 'palm', 'cactus'].includes(place.trees)) {
       const range = { pine: [11, 85, [0.8, 1.7]], palm: [8.8, 26, [0.75, 1.15]], cactus: [9, 70, [0.7, 1.7]] }[place.trees];
@@ -195,7 +211,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     for (let s = 70; s < NEAR + 200; s += rr(70, 130)) {
       const side = steep || rnd() < 0.5 ? -1 : 1;
       const d = side * rr(steep ? 19 : 24, 46);
-      if (!free(s, d) || (inTunnel(s) || Math.abs(s - TUNNEL.from) < 50 || Math.abs(s - TUNNEL.to) < 50)) continue;
+      if (!free(s, d) || (ride.roads.length && ride.close(roadX(s) + d, -s, 9)) || (ride.viaduct && s > ride.viaduct.from - 25 && s < ride.viaduct.to + 25) || (inTunnel(s) || Math.abs(s - TUNNEL.from) < 50 || Math.abs(s - TUNNEL.to) < 50)) continue;
       const x = roadX(s) + d;
       const h = new THREE.Group();
       const [w, l] = [rr(6.5, 8.5), rr(7, 10)];
@@ -237,6 +253,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     if (bend !== null && side > 0) cuts.push([bend - 12, bend + 95]);
     for (const o of ride.open) if (side > 0 || o.left) cuts.push([o.s - o.half - 1, o.s + o.half + 1]);
     if (ride.trail && side > 0) cuts.push([ride.trail.from - 6, ride.trail.to + 6]);
+    cuts.push(...ride.gaps(side));
     let list = [[a, b]];
     for (const [f, t] of cuts) list = list.flatMap(([p, q]) => (t <= p || f >= q ? [[p, q]] : [[p, Math.min(q, f)], [Math.max(p, t), q]].filter(([u, v]) => v - u > 1)));
     return list;
@@ -258,13 +275,15 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
   if (place.land === 'plain' && !wide) {
     const wood = mat(0x4a3a2c, 1);
     const wire = mat(0x15120f, 1);
+    /** Old trees or a bridge are in the way of the wires. */
+    const blocked = (s) => (!!ride.avenue && s + 38 > ride.avenue.from - 8 && s < ride.avenue.to + 8) || (!!ride.over && s + 38 > ride.over.s - 12 && s < ride.over.s + 12);
     for (let s = 4; s < NEAR + 120; s += 38) {
-      if ((s > TUNNEL.from - 45 && s < TUNNEL.to + 10) || cleared(ride, s, -9)) continue;
+      if ((blocked(s) && blocked(s - 38)) || (s > TUNNEL.from - 45 && s < TUNNEL.to + 10) || cleared(ride, s, -9) || (ride.roads.length && ride.close(roadX(s) - 9.5, -s, 0.5))) continue;
       const x = roadX(s) - 9.5;
       const y = land(x, s);
       mesh(scene, new THREE.CylinderGeometry(0.11, 0.16, 9, 8), wood, x, y + 4.5, -s);
       mesh(scene, new THREE.BoxGeometry(2.2, 0.13, 0.13), wood, x, y + 8.3, -s);
-      if (s + 38 > TUNNEL.from - 45 && s < TUNNEL.to) continue;
+      if ((s + 38 > TUNNEL.from - 45 && s < TUNNEL.to) || blocked(s)) continue;
       for (const o of [-1, 0, 1]) {
         const p = (q) => V(roadX(q) - 9.5 + o, land(roadX(q) - 9.5, q) + 8.42, -q);
         const [a, b] = [p(s), p(s + 38)];
@@ -286,7 +305,8 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
       g.fillRect(0, 0, 256, 256);
     });
     const spots = [];
-    for (let s = -20; s < NEAR + 400; s += 36) spots.push(s);
+    const bridge = ride.over?.s ?? ride.ramp?.bridge ?? -1e4;
+    for (let s = -20; s < NEAR + 400; s += 36) if (Math.abs(s - bridge) > 13) spots.push(s);
     const pole = mergeGeometries([new THREE.CylinderGeometry(0.07, 0.13, 10, 8).translate(0, 5, 0), new THREE.BoxGeometry(5, 0.09, 0.12).translate(0, 10, 0)].map((g) => paint(g, 0x55585c)));
     const poles = new THREE.InstancedMesh(pole, solidMat, spots.length);
     const heads = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 0.1, 0.3), glow(0xffc27a, 22), spots.length * 2);
@@ -337,7 +357,7 @@ export function buildProps({ scene, ride, look, place, land, sea, inTunnel, stri
     const parts = [];
     const colors = [0x2f5fb0, 0xe9e6dc, 0xb3261e, 0x2f7d46, 0xe0b22c];
     for (let s = 90; s < NEAR; s += rr(95, 170)) {
-      if (s > TUNNEL.from - 20 && s < TUNNEL.to + 20) continue;
+      if ((s > TUNNEL.from - 20 && s < TUNNEL.to + 20) || (ride.pins && s < ride.pins.clear) || (ride.viaduct && s > ride.viaduct.from - 12 && s < ride.viaduct.to + 6)) continue;
       const a = V(roadX(s) - 8.5, roadY(s) + 7.6, -s);
       const b = V(roadX(s + 5) + 7.4, roadY(s) + 6.6, -s - 5);
       for (const p of [a, b]) mesh(scene, new THREE.CylinderGeometry(0.05, 0.07, 8.4, 6), bark, p.x, p.y - 4, p.z);
@@ -400,12 +420,11 @@ float wave(vec2 p){return n(p*.11+time*.35)*1.5+n(p*.37-time*.6)*.55+n(p*1.1+tim
         .replace('#include <color_fragment>', '#include <color_fragment>\nfloat foam=smoothstep(1.62,1.95,n(wp.xz*.11+time*.35)*1.5+n(wp.xz*.8+time*.5)*.6);diffuseColor.rgb+=foam*.35;');
     };
     const m = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000).rotateX(-Math.PI / 2), water);
-    m.position.set(2990, sea, -500);
+    m.position.set(ride.viaduct ? 2900 : 2990, sea, -500);
     m.frustumCulled = false;
     m.receiveShadow = false;
     scene.add(m);
     out.water = { mesh: m, time };
   }
-  void FINISH;
-  return out;
+  return { ...out, leafMat, bark };
 }

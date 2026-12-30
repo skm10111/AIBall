@@ -10,8 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { chrome, encoderOf, ffmpeg, keepCool, lengthOf } from './computer.mjs';
 import { FPS, makeRide } from '../src/story.js';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
+// --parts: measure where the time goes, after so many pictures
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const parts = option('--parts');
 const plan = JSON.parse(fs.readFileSync(option('--plan'), 'utf8'));
 const { end: END, hit: HIT, shown: SHOWN } = makeRide(plan); // SHOWN: the last second with a picture
 const sound = option('--sound');
@@ -100,7 +102,19 @@ try {
   }
   console.log(`scene ready after ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   const t1 = Date.now();
-  if (stills) for (const [i, t] of stills.entries()) await js(`window.send(${t}, '${name}-${name.startsWith('hook-') ? i : t.toFixed(2)}')`, true);
+  if (stills) {
+    const list = [];
+    const middle = (a) => a.sort((x, y) => x - y)[a.length >> 1];
+    for (const [i, t] of stills.entries()) {
+      if (parts) await js('window.timing = { ms: {}, draws: {} }, 0');
+      await js(`window.send(${t}, '${name}-${name.startsWith('hook-') ? i : t.toFixed(2)}')`, true);
+      if (parts && i >= Number(parts)) list.push(JSON.parse(await js('JSON.stringify(window.timing)')));
+    }
+    if (parts) {
+      const ms = Object.fromEntries(Object.keys(list[0].ms).map((k) => [k, middle(list.map((q) => q.ms[k]))]));
+      console.log(`parts ${JSON.stringify({ ms, draws: list.at(-1).draws })}`);
+    }
+  }
   else {
     await js(`window.record(${total}), 0`);
     let last = -1;

@@ -29,12 +29,14 @@ export function buildParticles(scene, ride, look) {
   // Every emitter: when it works, how many a second, how long one lives, and what one looks like.
   // make(tb, h) gets the second of birth and gives the start (s, x, up), the speed (vs, vx, vy) and the shape.
   const emitters = [];
-  const emit = (from, to, rate, life, make) => to > from && emitters.push({ id: emitters.length, from, to, rate, life, make });
+  let line; // the road of the vehicle, see ride.spot
+  const emit = (from, to, rate, life, make) => to > from && emitters.push({ id: emitters.length, from, to, rate, life, make, line });
   const burst = (at, count, life, make) => emit(at, at + 0.05, count / 0.05, life, make);
 
   // ---------------------------------------------------------------- the other vehicles
   for (const a of ride.actors) {
     const [on, off] = a.on;
+    line = a.line;
     const big = a.kind === 'truck';
     if (a.kind === 'rock') {
       const land = on + 1.5; // see fall() in story.js
@@ -240,7 +242,7 @@ void main(){float r=length(c),a=col.a,lump=1.;vec3 to=wp-cameraPosition;float d=
           const go = p.drag ? (1 - Math.exp(-p.drag * age)) / p.drag : age;
           const now = p.drag ? Math.exp(-p.drag * age) : 1;
           const s = p.s + p.vs * go;
-          if (s < here - 45 || s > here + 170) continue;
+          if (!e.line && (s < here - 45 || s > here + 170)) continue;
           const kind = p.kind ?? PUFF;
           const blown = kind === PUFF && !p.flat ? wind[0] * age * age * 0.35 : 0;
           const x = p.x + p.vx * go + blown + (p.sway ? Math.sin(age * 3 + i) * p.sway : 0);
@@ -253,9 +255,12 @@ void main(){float r=length(c),a=col.a,lump=1.;vec3 to=wp-cameraPosition;float d=
           const u = age / e.life;
           const size = p.size + (p.grow ?? 0) * Math.sqrt(u);
           const alpha = kind === PUFF ? p.alpha * Math.min(1, age / 0.08) * (1 - u) ** 1.4 : kind === SPARK ? (1 - u) ** 1.5 : Math.min(1, (1 - u) * 5);
+          const at = ride.spot(e.line, s, x);
+          const far = e.line ? (at.x - eye.x) ** 2 + (at.z - eye.z) ** 2 : (s - here) ** 2;
+          if (e.line && far > 170 ** 2) continue;
           list.push({
-            x: ride.roadX(s) + x, y: ride.roadY(s) + up, z: -s, ground: ride.roadY(s) + ground, size, alpha, kind, turn: hash(e.id, i, 20) * 6.28 + age * (kind === LEAF ? 5 : 0.5) * (i % 2 ? 1 : -1), color: p.color, flat: p.flat ?? 1,
-            mx: p.vx * now, my: p.vy * now - (p.fall ?? 0) * age, mz: -p.vs * now, seed: hash(e.id, i, 21), far: (s - here) ** 2, near: !!p.near,
+            x: at.x, y: at.y + up, z: at.z, ground: at.y + ground, size, alpha, kind, turn: hash(e.id, i, 20) * 6.28 + age * (kind === LEAF ? 5 : 0.5) * (i % 2 ? 1 : -1), color: p.color, flat: p.flat ?? 1,
+            mx: p.vx * now, my: p.vy * now - (p.fall ?? 0) * age, mz: -p.vs * now, seed: hash(e.id, i, 21), far, near: !!p.near,
           });
         }
       }

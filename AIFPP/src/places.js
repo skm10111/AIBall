@@ -32,6 +32,9 @@ const OLD = {
   'between-trucks': { name: 'Between two trucks, and it goes wrong', twists: ['fall', 'squeeze'], roads: ['two', 'wide'] },
   train: { name: 'A race against the train', twists: ['cross', 'slip'], roads: ['two', 'wide'], land: OPEN },
   safe: { retired: true, name: 'A very close call, and home safely', twists: ['room'], roads: ['two'] },
+  // taken out: the viewer could not understand what happened. The names stay for the list of finished videos
+  burst: { retired: true, name: 'A tyre bursts', twists: ['crash'], roads: ['two', 'wide'] },
+  brakes: { retired: true, name: 'The brakes fail', twists: ['crash'], roads: ['two', 'wide'] },
   quiet: { retired: true, name: 'All the signs of danger, and nothing happens', twists: ['fuel', 'mirror', 'truck', 'wobble'], roads: ['two', 'wide'] },
 };
 
@@ -62,8 +65,6 @@ const NEW = {
   collapse: { name: 'Part of the road is gone', group: 'hole', at: ['himalaya', 'alps', 'coast'] },
   gravel: { name: 'Road works: loose gravel', group: 'slip' },
   barrier: { name: 'Road works: a barrier in the lane', group: 'block' },
-  burst: { name: 'A tyre bursts', group: 'bike' },
-  brakes: { name: 'The brakes fail', group: 'bike' },
   headlight: { name: 'The headlight goes out', group: 'bike', at: ['midnight-highway', 'forest'], times: ['night'] },
   'wrong-way': { name: 'A car on the wrong side', group: 'car' },
   'u-turn': { name: 'A car turns across the road', group: 'car', at: TOWN },
@@ -86,7 +87,6 @@ export const ENDINGS = { ...OLD, ...Object.fromEntries(Object.entries(NEW).map((
 export const AVOIDED = 0.05;
 /** Dangerous moments on the way: how often a video has 0, 1, 2 or 3 of them, in percent. The rider always gets through them. */
 export const INCIDENT_CHANCE = [35, 40, 20, 5];
-export const MOST_INCIDENTS = INCIDENT_CHANCE.length - 1;
 /** A quiet ride may have one loud moment that is not dangerous (`wild` below); so often, 0 to 1. */
 export const WILD_CHANCE = 0.25;
 
@@ -103,6 +103,13 @@ const MOMENTS = {
   bikers: { name: 'A group of bikers overtakes, the last one greets', roads: ['two', 'wide'], weathers: ['clear', 'wind'], at: ['himalaya', 'alps', 'coast', 'desert', 'countryside', 'city-lights-highway'] },
   tractor: { name: 'You follow a tractor until it turns into a field', roads: ['two'], at: ['countryside', 'forest'], notWith: ['side-road', 'reversing', 'crossing', 'train'] },
   overtake: { name: 'You overtake a slow vehicle', roads: ['two', 'wide'] },
+  // big: a road that changes the whole ride. At most one in a video. first: before everything else. often: so much better is its chance
+  interchange: { name: 'Over the highway, round the loop and onto it', roads: ['wide'], land: OPEN, notWith: ['train', 'side-road'], big: true, first: true, often: 8 },
+  fork: { name: 'The road splits, you take one arm', roads: ['two'], land: OPEN, notWith: ['train', 'side-road'], big: true, often: 3 },
+  overbridge: { name: 'Another road goes over yours', roads: ['two', 'wide'], land: OPEN, notWith: ['train', 'side-road'], big: true, often: 1.5 },
+  hairpins: { name: 'Two hairpins on a mountainside', roads: ['two'], at: HIGH, big: true, first: true, often: 5 },
+  viaduct: { name: 'A long bridge over a valley', roads: ['two'], land: STEEP, notWith: ['bridge', 'collapse'], big: true, often: 3 },
+  avenue: { name: 'Old trees close over the road', roads: ['two'], at: ['countryside', 'forest'], notWith: ['side-road'], often: 3.5 },
   tunnel: { name: 'Tunnel', roads: ['two'], notWith: ['dark-tunnel', 'train'] },
   fuel: { name: 'Look at the fuel', roads: ['two', 'wide'], scare: true, like: 'brake', group: 'eyes' },
   'deer-pass': { name: 'A deer near the road', roads: ['two'], land: OPEN, scare: true, like: 'animal', group: 'animal' },
@@ -110,7 +117,7 @@ const MOMENTS = {
   'truck-drift': { name: 'A truck comes close beside you', roads: ['two', 'wide'], scare: true, like: 'truck-side', group: 'truck' },
   tailgate: { name: 'A car fills the mirror, then goes around', roads: ['two', 'wide'], scare: true, like: 'race', group: 'car' },
   'head-on': { name: 'A car in your lane gets back in time', roads: ['two'], scare: true, like: 'wrong-way', group: 'car' },
-  wobble: { name: 'The bars shake at full speed', roads: ['two', 'wide'], scare: true, like: 'burst', group: 'bike' },
+  wobble: { name: 'The bars shake at full speed', roads: ['two', 'wide'], scare: true, group: 'bike' },
   'near-miss': { name: 'Car in front brakes, you just stop', roads: ['two', 'wide'], notWith: ['brake'], scare: true, like: 'brake', group: 'car' },
   overtaken: { name: 'A fast car overtakes you', roads: ['two', 'wide'], notWith: ['race'] },
   'big-truck': { name: 'Big truck passes close, wind hits you', roads: ['two'], notWith: ['wrong-lane'] },
@@ -118,8 +125,25 @@ const MOMENTS = {
   bumpy: { name: 'Broken road', roads: ['two', 'wide'] },
 };
 
+/**
+ * Funny moments, at most one in a video. They take turns: none comes back before all the others were shown, and every round has a new order.
+ * chance: when it is the turn of this one, so many of 100 videos show it. from: where the idea comes from. See `nextJoke` in planner.js.
+ */
+export const FUNNY = {
+  cyclist: { name: 'A cyclist overtakes you at 80 km/h, and you cannot catch up', chance: 40, from: 'https://www.autoevolution.com/news/mad-cyclist-overtakes-motorcycles-on-mountain-road-110873.html', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
+  'cow-car': { name: 'A cow sits in an open car and looks at you', chance: 40, from: 'https://www.cbsnews.com/amp/texas/news/howdy-doody-bull-nebraska-lee-meyer', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
+  sofa: { name: 'Somebody reads the newspaper on a driving sofa', chance: 40, from: 'https://www.thedrive.com/news/28311/watch-this-couch-drive-down-the-highway', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
+  bathtub: { name: 'Somebody has a bath in a driving bathtub, and the bubbles fly into your face', chance: 40, from: 'https://www.popsci.com/article/cars/drivable-hot-tub-gives-new-meaning-term-carpool/', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
+  scarecrow: { name: 'A scarecrow waves when you look a second time', chance: 40, from: 'https://www.upi.com/Odd_News/2019/07/17/British-farmer-deters-speeders-with-dummy-scare-cop/8091563390835/', roads: ['two'], times: ['day', 'sunset'], weathers: ['clear', 'wind', 'rain'] },
+  hay: { name: 'A tiny three-wheeler carries a mountain of hay, and its front wheel leaves the road', chance: 40, from: 'https://carnewschina.com/2012/10/15/a-slightly-overloaded-motorized-tricycle-in-china', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
+  goat: { name: 'A goat stands on a small truck and eats the cabbages, and the driver knows nothing', chance: 40, from: 'https://www.advnture.com/news/goats-on-a-subaru', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
+  runner: { name: 'Somebody jogs beside you at 80 km/h, offers you water, and finds you too slow', chance: 40, roads: ['two'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
+  'bus-stop': { name: 'Sheep wait at a bus stop, and you are not the bus', chance: 40, from: 'https://www.smallholder.co.uk/news/23278358.sheep-grazing-free-bream-lydney-look-like-waiting-bus/', roads: ['two'], times: ['day', 'sunset'], weathers: ['clear', 'wind', 'rain', 'snow'] },
+  ducks: { name: 'A row of ducks crosses, and all of them stare at you', chance: 40, from: 'https://www.bangordailynews.com/2019/08/07/news/watch-as-45-ducks-cross-a-busy-maine-road/', roads: ['two'], times: ['day', 'sunset'], weathers: ['clear', 'wind', 'rain'], notWith: ['animal', 'herd', 'dog'] },
+};
+
 // scare marks the incidents. Everything else is an ordinary moment of the ride.
-export const EVENTS = { ...MOMENTS, ...Object.fromEntries(Object.entries(NEW).map(([k, v]) => [k, { roads: ['two', 'wide'], ...v, scare: true, like: k }])) };
+export const EVENTS = { ...MOMENTS, ...Object.fromEntries(Object.entries(FUNNY).map(([k, v]) => [k, { ...v, funny: true }])), ...Object.fromEntries(Object.entries(NEW).map(([k, v]) => [k, { roads: ['two', 'wide'], ...v, scare: true, like: k }])) };
 
 export const TIMES = { day: 'Day', sunset: 'Sunset', night: 'Night' };
 export const WEATHERS = { clear: 'Clear', wind: 'Windy', rain: 'Rain', storm: 'Thunderstorm', snow: 'Snow' };

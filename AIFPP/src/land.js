@@ -32,6 +32,26 @@ export function makeLand(ride) {
     }
     return y - 62 * (1 - Math.exp((-out * 1.5) / 62)) * (0.8 + 0.4 * fbm(x * 0.03, -s * 0.03)) + rough * (fbm(x * 0.13, -s * 0.13) - 0.45) * 4 + Math.max(0, d - 150) * 0.42 * (0.3 + fbm(x * 0.006, -s * 0.006 + 4));
   };
+  /** Metres along the road where the river under the long bridge flows, at the world place x. */
+  const river = (x) => {
+    const mid = (ride.viaduct.from + ride.viaduct.to) / 2;
+    const u = x - roadX(mid);
+    return mid + 9 * Math.sin(u * 0.03) + 5 * Math.sin(u * 0.071 + 2);
+  };
+  if (ride.viaduct) ride.viaduct.river = river;
+  /** The valley under the long bridge: it comes down from the left, with steep sides and a nearly flat floor. */
+  const valley = (y, x, s, side) => {
+    const { from, to, deep } = ride.viaduct;
+    const wave = 9 * (fbm(x * 0.012 + 3, 7) - 0.45) * Math.min(1, Math.abs(side) / 30);
+    const wall = Math.min(62, (to - from) * 0.38);
+    const k = smooth(from + wave - 1, from + wave + wall, s) * (1 - smooth(to + wave - wall, to + wave + 1, s));
+    if (!k) return y;
+    // the river has a smooth bed, a little lower than the floor
+    const bank = smooth(5, 20, Math.abs(s - river(x)));
+    const floor = roadY((from + to) / 2) - deep + Math.max(0, -side - 10) * 0.16 + 5 * (fbm(x * 0.03, -s * 0.05) - 0.45) * bank - 2.6 * (1 - bank);
+    const rough = Math.min(1, k * 4) * (fbm(x * 0.12, -s * 0.12) - 0.45) * 5 * bank;
+    return y + (Math.min(y, floor) - y) * k + rough;
+  };
   const land = (x, s) => {
     const side = x - roadX(s);
     const d = Math.abs(side);
@@ -60,7 +80,8 @@ export function makeLand(ride) {
       const near = (1 - smooth(wide, wide + 5 + high, off)) * smooth(6, 7.6, side);
       y += (roadY(s) + shoulder(side) + (way.h?.(s) ?? 0) - 0.05 - y) * near;
     }
-    return y;
+    if (ride.viaduct) y = valley(y, x, s, side);
+    return ride.roads.length ? ride.shape(y, x, s) : y;
   };
   return { land, sea, inTunnel };
 }

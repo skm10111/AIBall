@@ -3,12 +3,13 @@
 // node scripts/create.mjs --ending race --place alps --time sunset --weather rain --song 05-run-on-the-expressway.mp3
 // node scripts/create.mjs --again ride-2026-12-26-09-57-27   -> the same ride again with today's program; it replaces the old video
 // (--title no = without the opening title, --song none = no music, --power cool | normal | full = how hard the computer works,
+//  --funny cyclist = with this funny moment, also when it is not its turn,
 //  --outcome crash | avoid = how the last accident ends, for trying things out; normally 5 of 100 riders get through)
 import { fork } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENDINGS, EVENTS, PLACES, TIMES, WEATHERS } from '../src/places.js';
+import { ENDINGS, EVENTS, FUNNY, PLACES, TIMES, WEATHERS } from '../src/places.js';
 import { makePlan, remakePlan } from '../src/planner.js';
 import { POWER, checkComputer, lengthOf } from './computer.mjs';
 import { addToHistory, readHistory, videoFile } from './history.mjs';
@@ -17,7 +18,7 @@ import { makeSound, songs } from './sound.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const option = (name) => (process.argv.includes(`--${name}`) ? process.argv[process.argv.indexOf(`--${name}`) + 1] : undefined);
 const choice = {};
-for (const [name, list] of [['ending', ENDINGS], ['place', PLACES], ['time', TIMES], ['weather', WEATHERS], ['outcome', { crash: 1, avoid: 1 }]]) {
+for (const [name, list] of [['ending', ENDINGS], ['place', PLACES], ['time', TIMES], ['weather', WEATHERS], ['outcome', { crash: 1, avoid: 1 }], ['funny', FUNNY]]) {
   const v = option(name);
   if (!v) continue;
   if (!Object.hasOwn(list, v)) throw new Error(`Unknown ${name} "${v}". Choose one of: ${Object.keys(list).join(', ')}`);

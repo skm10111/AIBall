@@ -9,8 +9,8 @@ import { GRADE, makeGrade } from './grade.js';
 import { NOISE, V, reseed, smooth } from './kit.js';
 import { makeLook } from './look.js';
 import { buildParticles } from './particles.js';
-import { FPS, HALF, KEY, LENGTH, START, WIPE, curve, makeRide, turnOf } from './story.js';
-import './shadows.js';
+import { FPS, GO, HALF, LENGTH, WIPE, curve, makeRide, turnOf } from './story.js';
+import { AREA } from './shadows.js';
 import { loadScans } from './surface.js';
 import { buildVehicle } from './traffic.js';
 import { VISOR } from './water.js';
@@ -45,7 +45,7 @@ if (world.skyline) backdrop.add(world.skyline);
 const weather = buildWeather(scene, ride, look);
 const particles = buildParticles(scene, ride, look);
 const mood = makeGrade(ride);
-const bike = buildBike(env, { free: ride.habits.some((h) => h.hand), rain: ride.rains });
+const bike = buildBike(env, { free: ride.habits.some((h) => h.hand), palm: ride.habits.some((h) => h.hand === 'wipe'), rain: ride.rains });
 bike.sun.color.set(look.light);
 const vehicles = ride.actors.map((spec) => {
   const group = buildVehicle(spec);
@@ -58,8 +58,7 @@ const vehicles = ride.actors.map((spec) => {
   const wheels = [];
   group.traverse((o) => o.name === 'wheel' && wheels.push(o));
   scene.add(group);
-  const isSide = !!spec.side;
-  return { act: group.userData.act, spec, group, lit: [...lit], brakes, wheels, isSide };
+  return { act: group.userData.act, spec, group, lit: [...lit], brakes, wheels };
 });
 
 // our own headlight, and the flash of lightning
@@ -77,6 +76,8 @@ const rear = new THREE.PerspectiveCamera(34, 2, 0.5, 4000);
 for (const c of [cam, rider, rear]) c.rotation.order = 'YXZ';
 
 const slope = (f, s, h = 1) => (f(s + h) - f(s - h)) / (2 * h);
+/** How steep a road is. line: as in ride.spot. */
+const climbOf = (line, s) => Math.atan(slope((q) => T.spot(line, q).y, s, 2));
 const wobble = (t, k) => Math.sin(t * 7.3 + k) * 0.5 + Math.sin(t * 12.1 + k * 2.3) * 0.3 + Math.sin(t * 19.7 + k * 4.1) * 0.2;
 
 /** After the fall: the rider lies on the road and opens the eyes. 0: closed, 1: wide open. */
@@ -92,11 +93,9 @@ function pose(t) {
   const v = T.speedKmh(t) / 3.6;
   const x = T.bikeX(t);
   const side = (q) => T.roadX(T.bikeS(q)) + T.bikeX(q);
-  const h = 0.3;
-  const push = (side(t + h) - 2 * side(t) + side(t - h)) / (h * h);
-  const lean = Math.max(-0.4, Math.min(0.4, -push / 9.8)) * smooth(4, 12, v);
+  const lean = Math.max(-0.4, Math.min(0.4, -T.push(t))) * smooth(4, 12, v);
   const drift = (T.bikeX(t + 0.05) - T.bikeX(t - 0.05)) / 0.1;
-  const heading = -Math.atan(slope(T.roadX, s)) - Math.atan(drift / Math.max(6, v)) * 0.8;
+  const heading = -T.where(s).heading - Math.atan(drift / Math.max(6, v)) * 0.8;
   const pathHeading = -Math.atan((side(t + 0.05) - side(t - 0.05)) / Math.max(0.01, T.bikeS(t + 0.05) - T.bikeS(t - 0.05)));
   // off the road and in the air the bike follows its own way up and down
   const lift = T.lift(t);
@@ -105,9 +104,9 @@ function pose(t) {
   const down = T.tumble && !T.tumble.over ? smooth(T.tumble.from, T.tumble.from + 0.5, t) : 0;
   const over = T.tumble?.over ? smooth(T.tumble.from, T.tumble.from + 0.62, t) : 0;
   const tuck = T.tuck(t) * (1 - down);
-  const climb = Math.atan(slope(T.roadY, s, 2)) + up;
+  const climb = climbOf(undefined, s) + up;
   const brake = (T.speedKmh(t + 0.1) - T.speedKmh(t - 0.1)) / 3.6 / 0.2; // m/s²
-  const running = smooth(START + 0.5, START + 0.85, t);
+  const running = smooth(0.15, 0.4, t);
   const buzz = running * (0.35 + v / 40) * (T.fade && t > T.fade[0] ? 0.8 : 1);
   const fall = T.fall(t);
   const air = T.drop ? smooth(T.drop.from, T.drop.from + 0.25, t) : 0;
@@ -127,7 +126,8 @@ function aim(camera, t) {
   }
   camera.zoom = T.zoom(t) * (1 - 0.1 * p.tuck);
   camera.updateProjectionMatrix();
-  camera.position.set(T.roadX(p.s) + p.x, T.roadY(p.s) + p.y, -p.s);
+  const at = T.where(p.s, p.x);
+  camera.position.set(at.x, at.y + p.y, at.z);
   const gust = T.gust(t) + (plan.weather === 'wind' || plan.weather === 'storm' ? 0.22 * Math.sin(t * 0.9) * Math.sin(t * 2.3 + 1) : 0);
   const jolt = (T.bump(t + 0.03) - T.bump(t - 0.03)) * 0.7;
   camera.rotation.set(T.headPitch(t) + 0.05 * p.tuck + p.climb + p.dive + jolt - 0.72 * (p.over ?? 0) + p.buzz * 0.0022 * wobble(t, 5), p.heading + T.headYaw(t) + p.buzz * 0.0022 * wobble(t, 9), p.lean * 0.55 - 1.15 * p.down * p.way + 0.55 * p.over + gust * 0.05 + p.buzz * 0.0015 * wobble(t, 3));
@@ -145,7 +145,8 @@ function place(group, spec, t) {
   }
   const turn = turnOf(spec, t);
   const hop = spec.hop ? Math.abs(Math.sin((spec.hop - t) * 4.2 + 0.7)) * 0.75 : 0;
-  group.position.set(T.roadX(s) + x, T.roadY(s) + (spec.y ? spec.y(t) : hop), -s);
+  const at = T.spot(spec.line, s, x);
+  group.position.set(at.x, at.y + (spec.y ? spec.y(t) : hop), at.z);
   if (spec.spin) {
     group.rotation.set(-t * spec.spin, t * spec.spin * 0.6, 0);
     return;
@@ -160,8 +161,7 @@ function place(group, spec, t) {
   }
   // the body leans out a little when it changes direction quickly
   const sway = spec.kind === 'truck' ? 0 : Math.max(-0.05, Math.min(0.05, ((turnOf(spec, t + 0.08) - turnOf(spec, t - 0.08)) / 0.16) * 0.06)) * spec.dir;
-  const climb = Math.atan(slope(T.roadY, s, 2));
-  group.rotation.set(spec.dir * climb, -Math.atan(slope(T.roadX, s)) - (spec.crossing ? 0 : turn * spec.dir) + (spec.dir < 0 ? Math.PI : 0) + (spec.swing ? spec.swing(t) : 0), spec.crossing && spec.kind === 'truck' ? -0.1 * smooth(T.hit - 1.2, T.hit, t) : sway);
+  group.rotation.set(spec.dir * climbOf(spec.line, s), -at.heading - (spec.crossing ? 0 : turn * spec.dir) + (spec.dir < 0 ? Math.PI : 0) + (spec.swing ? spec.swing(t) : 0), spec.crossing && spec.kind === 'truck' ? -0.1 * smooth(T.hit - 1.2, T.hit, t) : sway);
 }
 
 // --- pictures: world, then the bike on top, then blur, glow and colour ---
@@ -211,14 +211,30 @@ composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.32, 0.65, 1.15))
 composer.addPass(new OutputPass());
 composer.addPass(grade);
 
-const texel = 116 / 4096;
+const texel = AREA / 4096;
 const right = V(0, 1, 0).cross(SUN).normalize();
 const up = SUN.clone().cross(right).normalize();
 const before = new THREE.PerspectiveCamera(88, W / H, 0.12, 4000);
 before.rotation.order = 'YXZ';
 const ghost = new THREE.Group();
 
+/** For speed tests (scripts/speed.mjs sets window.timing): waits until the graphics chip is ready, then writes down the time since the last call. */
+const gl = renderer.getContext();
+let since = 0;
+function clock(part, drawn) {
+  if (!window.timing) return;
+  const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, bound);
+  const { ms, draws } = window.timing;
+  if (part) ms[part] = (ms[part] ?? 0) + performance.now() - since;
+  if (drawn) draws[part] = [renderer.info.render.calls, renderer.info.render.triangles];
+  since = performance.now();
+}
+
 function draw(t) {
+  clock();
   const frame = Math.round(t * T.FPS);
   aim(before, t - SHUTTER);
   const p = aim(cam, t);
@@ -228,13 +244,15 @@ function draw(t) {
 
   backdrop.position.set(cam.position.x, cam.position.y - 1.5, cam.position.z);
   // the shadow area moves in whole shadow pixels, so shadows do not shimmer
-  const focus = cam.position.clone().add(V(0, 0, -34));
+  const focus = cam.position.clone().add(T.join !== null ? V(-34 * Math.sin(p.heading), 0, -34 * Math.cos(p.heading)) : V(0, 0, -34));
   const a = Math.round(focus.dot(right) / texel) * texel - focus.dot(right);
   const b = Math.round(focus.dot(up) / texel) * texel - focus.dot(up);
   focus.addScaledVector(right, a).addScaledVector(up, b);
   sun.target.position.copy(focus);
   sun.position.copy(focus).addScaledVector(SUN, 120);
-  for (const g of grass) g.visible = Math.abs(g.userData.s - p.s - 60) < 150;
+  // on a line of our own we look in all directions
+  const early = T.join !== null && p.s < T.join + (T.pins ? 60 : 0);
+  for (const g of grass) g.visible = g.userData.at || early ? g.boundingSphere.center.distanceTo(cam.position) < 170 : Math.abs(g.userData.s - p.s - 60) < 150;
   const flash = T.flash(t);
   sky.uniforms.flash.value = flash;
   sky.uniforms.time.value = t;
@@ -265,9 +283,14 @@ function draw(t) {
   particles.update(t, cam, beam.position, ahead, Math.min(1, headlight + deep * 0.25) * lampOn, flash);
 
   let slot = 0;
-  const near = [...vehicles].sort((a, b) => Math.abs(a.spec.s(t) - p.s) - Math.abs(b.spec.s(t) - p.s));
+  const far = ({ spec }) => {
+    if (!T.roads.length) return Math.abs(spec.s(t) - p.s);
+    const at = T.spot(spec.line, spec.s(t));
+    return Math.hypot(at.x - cam.position.x, at.z - cam.position.z);
+  };
+  const near = [...vehicles].sort((a, b) => far(a) - far(b));
   for (const reach of blur.uniforms.reach.value) reach.set(0, 0, 0);
-  near.forEach(({ act, spec, group, lit, brakes, wheels, isSide }) => {
+  near.forEach(({ act, spec, group, lit, brakes, wheels }) => {
     group.visible = t >= spec.on[0] && t <= spec.on[1];
     if (!group.visible) return;
     place(ghost, spec, t - SHUTTER);
@@ -282,7 +305,7 @@ function draw(t) {
       else blur.uniforms.reach.value[slot++].set(spec.kind === 'truck' ? 1.55 : spec.onRails ? 1.8 : spec.kind === 'superbike' ? 0.6 : spec.kind === 'deer' || spec.kind === 'doe' ? 0.5 : spec.kind === 'heap' ? 5.5 : HALF[spec.kind] + 0.22, spec.kind === 'heap' ? -9 : -front - 0.4, spec.kind === 'heap' ? 9 : -back + 0.4);
     }
     const s = spec.s(t);
-    const shade = smooth(T.TUNNEL.from - 2, T.TUNNEL.from + 8, s) * (1 - smooth(T.TUNNEL.to - 8, T.TUNNEL.to + 2, s));
+    const shade = spec.line === 'over' ? 0 : smooth(T.TUNNEL.from - 2, T.TUNNEL.from + 8, s) * (1 - smooth(T.TUNNEL.to - 8, T.TUNNEL.to + 2, s));
     for (const m of lit) m.envMapIntensity = look.ambient * (1 - 0.85 * shade) * (1 - 0.93 * dead * shade);
     // wheels: the way driven, sideways for a car that comes out of a side road
     const way = (q) => (spec.side ? -spec.x(q) : spec.s(q) * spec.dir);
@@ -310,7 +333,7 @@ function draw(t) {
   group.rotation.x = p.dive * 0.8;
   const shake = p.buzz * 0.0012;
   group.position.set(shake * wobble(t * 2.1, 2), shake * wobble(t * 2.7, 7) + 0.2 * p.tuck, -0.1 + 0.2 * p.tuck);
-  const kick = Math.exp(-Math.max(0, t - START - 0.5) * 6) * (t > START + 0.5 ? 1 : 0);
+  const kick = Math.exp(-Math.max(0, t - 0.2) * 6) * (t > 0.2 ? 1 : 0);
   group.position.y += kick * 0.006 * Math.sin(t * 60) - 1.3 * (p.over ?? 0);
   // the hands: brakes when the bike slows down hard, bars with every move to the side
   const slowing = -(T.speedKmh(t + 0.12) - T.speedKmh(t - 0.04)) / 3.6 / 0.16;
@@ -319,7 +342,7 @@ function draw(t) {
   const swerve = p.v > 3 && !T.flying(t) && !(T.drop && t > T.drop.from - 0.4) ? Math.max(-0.2, Math.min(0.2, -drift * 0.026)) : 0;
   const pull = (T.speedKmh(t + 0.25) - T.speedKmh(t - 0.15)) / 3.6 / 0.4; // m/s², the hand is a little ahead of the bike
   const brake = Math.max(panic, smooth(2, 7, slowing));
-  const twist = (0.05 * Math.max(-1, Math.min(3.5, pull)) + 0.02 * wobble(t * 0.13, 4)) * smooth(0.5, 1.5, t) * (1 - brake);
+  const twist = (0.05 * Math.max(-1, Math.min(3.5, pull)) + 0.02 * wobble(t * 0.13, 4)) * smooth(0.2, GO, t) * (1 - brake);
   // the left hand leaves the bar
   const h = T.habits.find((q) => q.hand && t > q.from && t < q.to);
   const free = {};
@@ -328,49 +351,40 @@ function draw(t) {
     free.open = smooth(0.12, 0.75, free.up);
     free.wag = 0.13 * free.up ** 3 * Math.sin((t - h.from - 0.5) * 7.2);
   } else if (h?.hand === 'wipe') {
-    // the back of the glove moves over the glass, from the left to the right
-    const k = smooth(h.from, h.from + WIPE.from + 0.08, t) * (1 - smooth(h.from + WIPE.to, h.to, t));
+    // the palm moves over the glass, from the left to the right. The arm swings around the elbow, which stays at the left side
+    const k = smooth(h.from, h.from + WIPE.from + 0.08, t) * (1 - smooth(h.from + WIPE.to - 0.12, h.to, t));
     const x = Math.min(0.94, Math.max(0.02, T.visor(t).front));
     const far = 0.2;
-    free.to = { k, at: [(x - 0.5) * 2 * 0.707 * far, -0.02 - 0.05 * (x - 0.55) ** 2, 0.1 - far], pitch: 1.5, yaw: 0, roll: -0.35 - 0.25 * x, straight: 0.9 };
-    free.open = 0.8 * smooth(0.1, 0.8, k);
-  } else if (t < 1.6) {
-    // the key: turned, then the hand goes to the clutch
-    const k = 1 - smooth(KEY + 0.22, 1.42, t);
-    free.to = { k, at: [-0.075, -0.335, -0.555], pitch: 0.35, yaw: -0.75, roll: 0.25 - 0.6 * smooth(KEY - 0.14, KEY + 0.06, t) };
-    free.open = 0.4 * k;
+    free.to = { k, at: [(x - 0.5) * 2 * 0.707 * far, -0.025 - 0.2 * (x - 0.55) ** 2, 0.1 - far], elbow: [-0.27, -0.33, 0] };
+    free.open = smooth(0.05, 0.7, k);
   } else if (h) {
     // stretches the fingers twice, just above the grip
     const u = (t - h.from) / (h.to - h.from);
     free.lift = smooth(0, 0.18, u) * (1 - smooth(0.82, 1, u));
     free.open = free.lift * (0.9 * smooth(0.1, 0.34, u) * (1 - smooth(0.42, 0.56, u)) + 0.75 * smooth(0.52, 0.68, u) * (1 - smooth(0.74, 0.92, u)));
   }
-  bike.key.rotation.y = 0.75 - 1.5 * smooth(KEY - 0.14, KEY + 0.06, t);
   bike.fob.rotation.set(0.25 * p.dive + 0.05 * p.buzz * wobble(t * 1.4, 3), 0, 0.12 * wobble(t * 0.7, 1) * Math.min(1, 0.3 + p.v / 15) - p.lean * 0.4);
   // rain on the bike
   bike.soak(T.wet(t), Math.max(0, p.s) * 0.006 + t * 0.03);
   bike.handle({ turn: swerve + panic * (0.2 + 0.035 * wobble(t * 1.7, 4)), brake, clutch: Math.max(panic, T.clutch(t)), twist, shake: panic * wobble(t * 2.4, 6), ...free });
-  // the key wakes the meter: lamps, light, and the needle goes once around
-  const awake = smooth(KEY, KEY + 0.12, t);
-  const test = t > KEY + 0.05 && t < 1.55;
-  needle.rotation.y = -bike.angleOf(T.speedKmh(t) + 150 * smooth(KEY + 0.1, KEY + 0.48, t) * (1 - smooth(KEY + 0.52, KEY + 1.05, t)) + p.buzz * 0.5 * wobble(t, 11));
+  needle.rotation.y = -bike.angleOf(T.speedKmh(t) + p.buzz * 0.5 * wobble(t, 11));
   const blink = T.blinks.some(([a, b]) => t > a && t < b) && t % 0.7 < 0.38;
-  lights[0].emissiveIntensity = blink || test ? 3.2 : 0.05;
+  lights[0].emissiveIntensity = blink ? 3.2 : 0.05;
   const low = t > T.lowFuel;
   const signOn = low && (t - T.lowFuel) % 0.7 < 0.42;
-  lights[1].emissiveIntensity = signOn || test ? 3.4 : 0.05;
+  lights[1].emissiveIntensity = signOn ? 3.4 : 0.05;
   bike.petrol.visible = low;
   bike.display.visible = !low;
   bike.count(T.odometer + Math.max(0, p.s) / 1000, T.fuel);
   // the meter has its own light in the dark
-  const dusk = Math.max(look.night ? 1 : 0, deep * 0.6) * (1 - dead * 0.5) * awake;
+  const dusk = Math.max(look.night ? 1 : 0, deep * 0.6) * (1 - dead * 0.5) * smooth(0.3, 0.8, t);
   for (const l of bike.dash) {
     l.visible = dusk > 0;
     l.intensity = 0.02 * dusk;
   }
-  bike.dial.emissiveIntensity = (0.16 + 0.07 * dusk) * (0.12 + 0.88 * awake) + 0.12 * awake * (1 - smooth(KEY + 0.15, KEY + 0.9, t));
+  bike.dial.emissiveIntensity = 0.16 + 0.07 * dusk;
   bike.dial.emissive.setRGB(1, 1 - 0.14 * dusk, 1 - 0.36 * dusk);
-  bike.display.material.color.setScalar((look.night ? 0.75 : 1) * (0.03 + 0.97 * awake));
+  bike.display.material.color.setScalar(look.night ? 0.75 : 1);
   bike.petrol.material.color.setScalar(signOn ? 1.7 : 0.16);
   bike.scene.environmentIntensity = look.ambient * 1.25 * (1 - 0.86 * deep) * (1 - 0.8 * dead) + flash * 2;
   bike.scene.environmentRotation.y = -(cam.rotation.y - T.headYaw(t));
@@ -381,12 +395,13 @@ function draw(t) {
   if (deep > 0) {
     lamp.position.set(1.6, 3.2, phase - LAMP_STEP / 2);
     lamp.intensity = deep * 8 * (1 - 0.97 * dead);
-  } else if (world.lampSpots) {
+  } else if (world.lampSpots && !early) {
     const { step, first } = world.lampSpots;
     const u = (((p.s - first) % step) + step) % step;
     lamp.position.set(-1.6, 3.2, (u < step / 2 ? u : u - step) * 0.35);
     lamp.intensity = 3.2 * Math.exp(-((Math.min(u, step - u) / 9) ** 2));
   } else lamp.intensity = 0;
+  lamp.visible = lamp.intensity > 0; // a light that is off costs time too
   if (look.night || dead) {
     // light that comes back from the road
     bike.scene.environmentIntensity += 0.2;
@@ -394,6 +409,7 @@ function draw(t) {
   const snap = T.snap && t >= T.snap ? Math.exp(-(t - T.snap) * 14) * 2 : 0; // the flash of the speed camera
   renderer.toneMappingExposure = (1 + snap) * look.exposure + deep * (look.night ? 0.2 : 0.5);
 
+  clock('moving everything');
   // mirrors
   rear.position.copy(cam.position);
   rear.rotation.set(-p.climb * 1 - 0.02, p.heading + Math.PI, 0);
@@ -401,18 +417,24 @@ function draw(t) {
   renderer.shadowMap.autoUpdate = true;
   weather.show(false);
   renderer.render(scene, rear);
+  clock('mirrors and shadows', true);
   renderer.shadowMap.autoUpdate = false;
   renderer.setRenderTarget(worldTarget);
   weather.show(deep < 1);
   renderer.render(scene, cam);
+  clock('world', true);
   renderer.shadowMap.autoUpdate = true;
   renderer.setRenderTarget(bikeTarget);
   renderer.setClearColor(0x000000, 0);
   renderer.clear();
   renderer.autoClear = false;
-  renderer.render(particles.close, cam); // sparks and stones, behind the bike
-  renderer.clearDepth();
+  if (particles.bits.geometry.instanceCount) {
+    // sparks and stones, behind the bike. Every render() smooths the whole large picture once more, so not when there are none
+    renderer.render(particles.close, cam);
+    renderer.clearDepth();
+  }
   renderer.render(bike.scene, rider);
+  clock('bike and rider', true);
   renderer.autoClear = true;
   renderer.setRenderTarget(null);
   blur.uniforms.frame.value = grade.uniforms.frame.value = frame % 97;
@@ -439,16 +461,20 @@ function draw(t) {
     grade.uniforms.glareColor.value.set(...(T.glareFrom === 'car' ? [0.95, 0.97, 1] : [1, 0.9, 0.7]));
   }
   grade.uniforms.lids.value = lying(t) ? eyes(t) * 0.99 : 1;
-  grade.uniforms.fade.value = smooth(0, 0.45, t) * (T.fade ? 1 - smooth(...T.fade, t) : 1);
+  grade.uniforms.fade.value = smooth(0, 0.3, t) * (T.fade ? 1 - smooth(...T.fade, t) : 1);
   composer.render();
+  clock('blur, glow, colour, visor');
 }
 window.picture = async (t, quality = 0.95) => {
   draw(t);
-  return new Promise((done) => renderer.domElement.toBlob(done, 'image/jpeg', quality));
+  const picture = await new Promise((done) => renderer.domElement.toBlob(done, 'image/jpeg', quality));
+  clock('packing as JPEG');
+  return picture;
 };
 window.send = async (t, name) => {
   const r = await fetch('/frame/' + name, { method: 'POST', body: await window.picture(t) });
   if (!r.ok) throw new Error('frame not saved');
+  clock('sending');
 };
 window.record = async (count) => {
   for (let i = 0; i < count; i++) await window.send(i / T.FPS, i);

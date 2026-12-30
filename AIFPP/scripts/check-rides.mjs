@@ -1,6 +1,6 @@
 // Builds many rides without drawing them. Every ending must work in every place that it fits.
 import { AVOIDED, ENDINGS, EVENTS, INCIDENTS, INCIDENT_CHANCE, PAIRS, PLACES, timesOf, weathersOf } from '../src/places.js';
-import { makeRide, problemsOf } from '../src/story.js';
+import { RIDING, makeRide, problemsOf } from '../src/story.js';
 import { makePlan, ENDING_GAP, QUIET } from '../src/planner.js';
 
 const bad = {};
@@ -62,7 +62,7 @@ let [least, calmest, busiest] = [Infinity, 0, 1];
 for (const h of history) {
   const ride = makeRide(h);
   const scares = ride.marks.filter((m) => EVENTS[m.name].scare);
-  let from = 9.6;
+  let from = RIDING;
   for (const m of [...scares, { from: ride.endingAt, to: ride.hit }]) {
     least = Math.min(least, m.from - from);
     from = m.to;

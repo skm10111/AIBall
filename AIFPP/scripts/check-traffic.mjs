@@ -6,13 +6,13 @@
 // (--spread = pictures over the whole moment, --seed 5 = another version of it)
 import { EVENTS, INCIDENTS, PLACES } from '../src/places.js';
 import { makePlan } from '../src/planner.js';
-import { makeRide, problemsOf } from '../src/story.js';
+import { RIDING, makeRide, problemsOf } from '../src/story.js';
 import { drawSheet } from './sheet.mjs';
 
 const VIDEOS = 150;
 const option = (n) => (process.argv.includes(`--${n}`) ? process.argv[process.argv.indexOf(`--${n}`) + 1] : undefined);
 const has = (n) => process.argv.includes(n);
-const ROAD_USERS = ['car', 'van', 'truck', 'racer', 'superbike', 'biker', 'tractor'];
+const ROAD_USERS = ['car', 'van', 'truck', 'racer', 'superbike', 'biker', 'cyclist', 'cowcar', 'sofa', 'bathtub', 'haytrike', 'goattruck', 'jogger', 'tractor'];
 const middle = (l) => [...l].sort((a, b) => a - b)[Math.floor(l.length / 2)];
 /** Every name that is not an incident of its own: ordinary moments and false alarms. */
 const names = Object.keys(EVENTS).filter((e) => !INCIDENTS[e]);
@@ -48,7 +48,7 @@ function measure() {
     met.push(close.length);
     sorts.push(new Set(close.map((m) => m.what)).size);
     let longest = 0;
-    let last = 9.6;
+    let last = RIDING;
     for (const t of [...close.map((m) => m.t), ride.endingAt]) {
       longest = Math.max(longest, t - last);
       last = Math.max(last, t);

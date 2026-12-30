@@ -63,7 +63,7 @@ export function person(spec) {
   return g;
 }
 
-const fur = (color, spots) => {
+export const fur = (color, spots) => {
   const m = mat(color, 0.95, 0, { vertexColors: true });
   m.onBeforeCompile = (s) => {
     s.vertexShader = 'varying vec3 fp;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nfp=position;');
@@ -97,6 +97,20 @@ export function dog(spec) {
   return g;
 }
 
+/** The head of a cow; it looks to -z. `nose` can move when the cow chews. */
+export function cowHead(coat) {
+  const head = new THREE.Group();
+  mesh(head, once('cow-head', () => solid((p) => {
+    const q = [Math.abs(p[0]), p[1], p[2]];
+    let d = capsule(p, [0, 0.04, 0], [0, -0.16, -0.34], 0.15, 0.095);
+    d = smin(d, capsule(q, [0.13, 0.08, 0.04], [0.31, 0.06, 0.06], 0.05, 0.03), 0.04);
+    return smin(d, capsule(q, [0.09, 0.16, 0.02], [0.2, 0.32, -0.03], 0.03, 0.012), 0.03);
+  }, [-0.4, -0.32, -0.5], [0.4, 0.42, 0.22], 0.022, { ao: 0.07 })), coat);
+  const nose = mesh(head, new THREE.CapsuleGeometry(0.07, 0.05, 4, 12).rotateZ(Math.PI / 2), mat(0x3a2c28, 0.5), 0, -0.17, -0.39);
+  for (const x of [-0.12, 0.12]) mesh(head, new THREE.SphereGeometry(0.025, 10, 8), mat(0x080605, 0.1), x, 0.02, -0.12);
+  return { head, nose };
+}
+
 export function cow(spec) {
   const g = new THREE.Group();
   const coat = fur([0x2a201a, 0x5a3a24, 0x7a6248][Math.floor(spec.tone * 2.99)], spec.tone < 0.7 ? 3 + spec.tone * 9 : 0);
@@ -108,17 +122,9 @@ export function cow(spec) {
     d = smin(d, capsule(q, [0.12, 0.72, 0.5], [0.05, 0.62, 0.5], 0.1, 0.06), 0.08);
     return smin(d, capsule(p, [0, 1.25, 0.86], [0, 0.6, 0.95], 0.03, 0.02), 0.04);
   }, [-0.55, 0.45, -1.3], [0.55, 1.6, 1.05], 0.035, { ao: 0.14 })), coat);
-  const head = new THREE.Group();
+  const { head } = cowHead(coat);
   head.position.set(0, 1.32, -1.06);
   g.add(head);
-  mesh(head, once('cow-head', () => solid((p) => {
-    const q = [Math.abs(p[0]), p[1], p[2]];
-    let d = capsule(p, [0, 0.04, 0], [0, -0.16, -0.34], 0.15, 0.095);
-    d = smin(d, capsule(q, [0.13, 0.08, 0.04], [0.31, 0.06, 0.06], 0.05, 0.03), 0.04);
-    return smin(d, capsule(q, [0.09, 0.16, 0.02], [0.2, 0.32, -0.03], 0.03, 0.012), 0.03);
-  }, [-0.4, -0.32, -0.5], [0.4, 0.42, 0.22], 0.022, { ao: 0.07 })), coat);
-  mesh(head, new THREE.CapsuleGeometry(0.07, 0.05, 4, 12).rotateZ(Math.PI / 2), mat(0x3a2c28, 0.5), 0, -0.17, -0.39);
-  for (const x of [-0.12, 0.12]) mesh(head, new THREE.SphereGeometry(0.025, 10, 8), mat(0x080605, 0.1), x, 0.02, -0.12);
   const leg = once('cow-leg', () => solid((p) => smin(capsule(p, [0, 0, 0], [0, -0.42, 0], 0.11, 0.06), capsule(p, [0, -0.42, 0], [0, -0.86, 0], 0.05, 0.055), 0.03), [-0.15, -0.95, -0.15], [0.15, 0.15, 0.15], 0.026));
   const legs = [[-0.2, -0.5, 0], [0.2, -0.5, 3.1], [-0.2, 0.58, 3.1], [0.2, 0.58, 0]].map(([x, z, phase]) => ({ hip: limb(g, leg, coat, x, 0.92, z), phase }));
   g.userData.act = (t) => {

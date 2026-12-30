@@ -2,15 +2,17 @@
 import * as THREE from 'three';
 import { NOISE, V, canvas, fbm, glow, mat, mesh, rnd, rr } from './kit.js';
 import { buildHazards, withHoles } from './hazards.js';
+import { buildJunctions } from './junctions.js';
 import { makeLand } from './land.js';
 import { buildOffroad } from './offroad.js';
 import { buildProps } from './props.js';
+import { AREA, DEPTH } from './shadows.js';
 import { cleared } from './story.js';
 import { withAsphalt, withGround, withScan } from './surface.js';
 
 export const LAMP_STEP = 11;
 /** Sideways place of the other carriageway on the wide road. */
-export const OTHER = -13;
+const OTHER = -13;
 
 const vec = (a) => new THREE.Vector3(...a);
 /** A photo of the sky, turned so that its sun stands where our light comes from. `most`: the brightest it may be. */
@@ -45,6 +47,12 @@ const skyMaterial = (look, photo, most) => look.photo ? photoSky(look, photo, mo
   c+=flash*vec3(.75,.85,1.1)*(.35+f)*(.5+y);
   if(v.y<0.)c=mix(c,low*.35,smoothstep(0.,-.12,v.y));gl_FragColor=vec4(c,1.);}`,
   });
+
+/** Sky and mountains are drawn after the land, only where nothing hides them. For the depth they are behind everything, however far that is. */
+function farthest(object) {
+  object.onBeforeRender = (renderer) => renderer.getContext().depthRange(1, 1);
+  object.onAfterRender = (renderer) => renderer.getContext().depthRange(0, 1);
+}
 
 /** Strip that follows the road; `profile` lists [sideways, height] points. */
 function makeStrip({ roadX, roadY }, profile, from, to, step, uvLength, shade) {
@@ -83,7 +91,11 @@ export function buildWorld(renderer, ride, look, scan) {
   const FINISH = Math.ceil(ride.length + 650);
   const NEAR = Math.ceil(ride.length + 160); // small things end here
   const TUNNEL = ride.tunnel ?? { from: 1e7, to: 1e7 + 1 };
-  const pieces = ride.tunnel ? [[START, TUNNEL.from], [TUNNEL.to, FINISH]] : [[START, FINISH]];
+  const BEGIN = ride.pins ? ride.join : START; // before that the hairpins have their own road, see junctions.js
+  const pieces = ride.tunnel ? [[BEGIN, TUNNEL.from], [TUNNEL.to, FINISH]] : [[BEGIN, FINISH]];
+  /** The same without the long bridge: there is no earth beside the road. */
+  const { viaduct } = ride;
+  const banks = viaduct ? pieces.flatMap(([a, b]) => (viaduct.from > a && viaduct.to < b ? [[a, viaduct.from], [viaduct.to, b]] : [[a, b]])) : pieces;
   const steep = ['cliff', 'coast'].includes(place.land);
   const lamps = [];
   if (ride.tunnel) for (let s = TUNNEL.from + 7; s < TUNNEL.to - 3; s += LAMP_STEP) lamps.push(s);
@@ -116,7 +128,8 @@ export function buildWorld(renderer, ride, look, scan) {
   const backdrop = new THREE.Group();
   scene.add(backdrop);
   const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 32), skyMaterial(look, scan.sky, 30));
-  skyMesh.renderOrder = -2;
+  skyMesh.renderOrder = 1;
+  farthest(skyMesh);
   backdrop.add(skyMesh);
   const peaks = { cliff: 1.35, coast: 0.7, desert: 0.55, plain: 0.8 }[place.land];
   const haze = (amount, tint) => new THREE.Color().setRGB(...look.low.map((v, i) => v * amount + tint[i] * (1 - amount)));
@@ -153,8 +166,17 @@ export function buildWorld(renderer, ride, look, scan) {
       g.setIndex(index);
       const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide, depthWrite: false }));
       m.position.z = -d * side;
-      m.renderOrder = o === 1 ? -1.5 : -1;
+      m.renderOrder = o === 1 ? 2 : 3;
+      farthest(m);
       backdrop.add(m);
+      if (ride.join !== null) {
+        // before the highway we also look to the sides
+        const more = m.clone();
+        farthest(more);
+        more.rotation.y = -Math.PI / 2;
+        more.position.set(d * side, 0, 0);
+        backdrop.add(more);
+      }
     }
   const envScene = new THREE.Scene();
   envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 48, 32), skyMaterial(look, scan.sky, 7)));
@@ -168,7 +190,7 @@ export function buildWorld(renderer, ride, look, scan) {
   const sun = new THREE.DirectionalLight(look.light, look.power);
   sun.castShadow = true;
   sun.shadow.mapSize.set(4096, 4096);
-  Object.assign(sun.shadow.camera, { left: -58, right: 58, top: 58, bottom: -58, near: 1, far: 300 });
+  Object.assign(sun.shadow.camera, { left: -AREA / 2, right: AREA / 2, top: AREA / 2, bottom: -AREA / 2, near: 1, far: 1 + DEPTH });
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.05;
   sun.shadow.radius = look.soft;
@@ -245,13 +267,18 @@ export function buildWorld(renderer, ride, look, scan) {
   const dirt = withHoles(withGround(mat(look.snow ? 0xc9d2dc : place.land === 'desert' ? 0xb58a5c : look.wetRoad ? 0x4b4034 : 0x7a6650, 1), scan, { steepness: 0 }), ride, true);
   for (const [a, b] of pieces) {
     flat(strip(road, a, b, 2, 18), roadMat);
-    flat(strip([[-6.6, -0.14], [-4.1, -0.015]], a, b, 2, 8), dirt);
-    flat(strip([[4.1, -0.015], [6.6, -0.14]], a, b, 2, 8), dirt);
     if (wide) {
+      flat(strip([[-6.6, -0.14], [-4.1, -0.015]], a, b, 2, 8), dirt);
+      flat(strip([[4.1, -0.015], [6.6, -0.14]], a, b, 2, 8), dirt);
       flat(strip([[OTHER - 4.2, 0], [OTHER + 4.2, 0]], a, b, 2, 18), roadMat);
       flat(strip([[OTHER - 6.6, -0.14], [OTHER - 4.1, -0.015]], a, b, 2, 8), dirt);
       flat(strip([[OTHER + 4.1, -0.015], [OTHER + 6.4, -0.12]], a, b, 2, 8), dirt);
     }
+  }
+
+  if (!wide) for (const [a, b] of banks) {
+    flat(strip([[-6.6, -0.14], [-4.1, -0.015]], a, b, 2, 8), dirt);
+    flat(strip([[4.1, -0.015], [6.6, -0.14]], a, b, 2, 8), dirt);
   }
 
   // --- tunnel ---
@@ -311,6 +338,7 @@ export function buildWorld(renderer, ride, look, scan) {
     const cols = steep ? [0, 3, 6.4, 7.2, 8, 8.8, 9.6, 11, 13, 15, 17.5, 20, 23, 27, 32, 38, 46, 56, 68, 84, 105, 135, 180, 240, 330, 480, 700] : [0, 3, 6.4, 7.5, 9, 10, 12, 15, 19, 24, 31, 40, 52, 68, 90, 120, 160, 220, 320, 480, 700];
     // finer ground where the bike leaves the road
     if (ride.trail) for (let x = 7; x <= 34; x += 1.5) if (!cols.some((c) => Math.abs(c - x) < 0.6)) cols.push(x);
+    if (ride.join !== null) cols.push(1000, 1450);
     cols.sort((a, b) => a - b);
     const xs = [...cols.slice(1).reverse().map((c) => -c), ...cols];
     const rows = [];
@@ -322,16 +350,26 @@ export function buildWorld(renderer, ride, look, scan) {
       for (let s = lip - ride.jump.long; s < lip + 5; s += 0.8) rows.push(s + 0.013);
     }
     rows.sort((a, b) => a - b);
+    /** One piece of ground. main: the columns of the pieces before and after it; at both ends the others lie on a straight line between them. */
+    const piece = (xs, rows, main) => {
     const pos = [];
     const col = [];
     const index = [];
     const [green, gold, rock] = look.ground.map((q) => new THREE.Color(q));
     const white = new THREE.Color(0xdfe7f0);
     const c = new THREE.Color();
+    /** Height of the ground, a little lower under the roads. */
+    const deep = (x, s) => land(roadX(s) + x, s) - ((Math.abs(x) < 7 || (wide && x < 0 && x > -20 && (Math.abs(x - OTHER) < 6.8))) && !inTunnel(s) ? 0.25 : 0);
+    const seam = (x, s) => {
+      const i = main.findIndex((q) => q >= x);
+      if (main[i] === x) return deep(x, s);
+      const [a, b] = [main[i - 1], main[i]];
+      return deep(a, s) + ((deep(b, s) - deep(a, s)) * (x - a)) / (b - a);
+    };
     rows.forEach((s, r) =>
       xs.forEach((x, i) => {
         const wx = roadX(s) + x;
-        pos.push(wx, land(wx, s) - ((Math.abs(x) < 7 || (wide && x < 0 && x > -20 && (Math.abs(x - OTHER) < 6.8))) && !inTunnel(s) ? 0.25 : 0), -s);
+        pos.push(wx, main && (!r || r === rows.length - 1) ? seam(x, s) : deep(x, s), -s);
         c.copy(green).lerp(gold, Math.min(1, fbm(wx * 0.05, -s * 0.05) * 1.5));
         const slope = Math.min(1, Math.abs(land(wx + 1, s) - land(wx - 1, s)) * 0.45);
         c.lerp(rock, Math.abs(x) > 8 ? slope : 0);
@@ -350,13 +388,28 @@ export function buildWorld(renderer, ride, look, scan) {
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setIndex(index);
     g.computeVertexNormals();
+    return g;
+    };
     const soil = mat(0xffffff, look.wetRoad ? 0.8 : 1, 0, { vertexColors: true });
     // fine detail, so that slopes near the road do not look like plastic
     soil.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader.replace('void main() {', 'varying vec3 wp;void main(){wp=position;');
       sh.fragmentShader = sh.fragmentShader.replace('void main() {', NOISE + 'varying vec3 wp;void main(){').replace('#include <color_fragment>', '#include <color_fragment>\nvec2 gp=wp.xz+wp.y*vec2(.7,1.3);float near=1.-smoothstep(40.,160.,vViewPosition.z);diffuseColor.rgb*=.72+.36*n(gp*.45)+near*(.2*n(gp*2.3)-.1);');
     };
-    flat(g, withHoles(withGround(soil, scan), ride, true));
+    const earth = withHoles(withGround(soil, scan), ride, true);
+    // finer ground around roads that turn away from ours
+    const band = ride.roads.length && ride.fine;
+    if (!band) flat(piece(xs, rows), earth);
+    else {
+      const a = rows.findIndex((s) => s > band.from);
+      const b = rows.findLastIndex((s) => s < band.to);
+      const more = [...band.cols.filter((x) => !xs.some((q) => Math.abs(q - x) < 0.7)), ...xs].sort((p, q) => p - q);
+      const between = [];
+      for (let s = rows[a] + band.step; s < rows[b] - band.step / 2; s += band.step) between.push(s);
+      flat(piece(xs, rows.slice(0, a + 1)), earth);
+      flat(piece(more, [rows[a], ...between, rows[b]], xs), earth);
+      flat(piece(xs, rows.slice(b)), earth);
+    }
   }
 
   // --- grass, trees and bushes, in blocks so that far ones are skipped ---
@@ -382,8 +435,8 @@ export function buildWorld(renderer, ride, look, scan) {
   const tint = new THREE.Color();
   const grass = [];
   /** No grass on the earth track and on the railway. */
-  const bare = (s, x) => cleared(ride, s, x) || [[ride.trail, 1.9], [ride.rail, 2.8]].some(([way, w]) => way && s > way.from && s < way.to && Math.abs(x - way.x(s)) < w);
-  const offRoad = (s, side) => cleared(ride, s, side * 6) || (side > 0 && !!ride.trail && s > ride.trail.from - 4 && s < ride.trail.to + 4);
+  const bare = (s, x) => cleared(ride, s, x) || (ride.roads.length > 0 && ride.close(roadX(s) + x, -s)) || [[ride.trail, 1.9], [ride.rail, 2.8]].some(([way, w]) => way && s > way.from && s < way.to && Math.abs(x - way.x(s)) < w);
+  const offRoad = (s, side) => (ride.viaduct && s > ride.viaduct.from - 4 && s < ride.viaduct.to + 4) || cleared(ride, s, side * 6) || ride.gaps(side).some(([a, b]) => s > a && s < b) || (side > 0 && !!ride.trail && s > ride.trail.from - 4 && s < ride.trail.to + 4);
   const grassy = place.land !== 'desert' && !place.flags && look.snow < 0.5;
   for (let s0 = -20; grassy && s0 < NEAR; s0 += 40) {
     if (s0 > TUNNEL.from - 1 && s0 + 40 < TUNNEL.to + 1) continue;
@@ -404,9 +457,31 @@ export function buildWorld(renderer, ride, look, scan) {
     grass.push(im);
     scene.add(im);
   }
+  // the same beside the other roads
+  for (const r of grassy ? ride.roads : []) for (let u0 = Math.max(r.from, -60); r.name !== 'ramp' && u0 < Math.min(r.to, (ride.ramp?.curve ?? 1e4) + 260); u0 += 40) {
+    const list = [];
+    for (let i = 0; i < 5200; i++) {
+      const p = r.at(u0 + rnd() * 40, (rnd() < 0.5 ? -1 : 1) * (6.4 + rnd() ** 1.9 * 30));
+      const side = p.x - roadX(-p.z);
+      if ((ride.pins ? side < -30 || side > 9 : Math.abs(side) > (wide ? 60 : 45)) && !ride.close(p.x, p.z)) list.push(p);
+    }
+    if (!list.length) continue;
+    const im = new THREE.InstancedMesh(blade, grassMat, list.length);
+    im.receiveShadow = true;
+    list.forEach((p, i) => {
+      const size = rr(0.7, 1.7);
+      im.setMatrixAt(i, m4.makeRotationY(rnd() * 6.28).scale(V(size, size * rr(0.7, 1.2), size)).setPosition(p.x, land(p.x, -p.z) - 0.05, p.z));
+      im.setColorAt(i, tint.setHSL(rr(0.13, 0.23), rr(0.35, 0.55), rr(0.17, 0.31)));
+    });
+    im.computeBoundingSphere();
+    im.userData.at = true;
+    grass.push(im);
+    scene.add(im);
+  }
   const steel = mat(0x85837e, 0.85, 0.15, { side: THREE.DoubleSide });
   const tools = { scan, scene, ride, look, place, land, sea, inTunnel, strip, flat, steel, NEAR, FINISH, TUNNEL, steep, wide, m4 };
   const extra = buildProps(tools);
+  buildJunctions({ ...tools, roadMat, dirt, ...extra });
   const offroad = buildOffroad(tools);
   const hazards = buildHazards(tools);
 
@@ -465,9 +540,9 @@ export function buildWorld(renderer, ride, look, scan) {
     g.fill();
     g.fillRect(w / 2 - 62, h * 0.68, 124, 50);
   };
-  sign(62, 1, 2.1, 1.2, board(['NORTH 7', 'ROUTE 12', 'EAST 4', 'ROUTE 31'][ride.plan.seed % 4], `${40 + (ride.plan.seed % 17) * 10} km`), 2.7);
+  if (ride.join === null) sign(62, 1, 2.1, 1.2, board(['NORTH 7', 'ROUTE 12', 'EAST 4', 'ROUTE 31'][ride.plan.seed % 4], `${40 + (ride.plan.seed % 17) * 10} km`), 2.7);
   if (ride.tunnel && TUNNEL.from > 140) sign(TUNNEL.from - 62, 1, 1.15, 1.05, triangle);
-  if (ride.length > 420) sign(330 + (ride.plan.seed % 60), 1, 2.1, 1.2, board('FUEL', '9 km'), 2.7);
+  if (ride.length > 420 && ride.join === null) sign(330 + (ride.plan.seed % 60), 1, 2.1, 1.2, board('FUEL', '9 km'), 2.7);
 
   return { scene, env, sun, backdrop, grass, cave, sky: skyMesh.material, land, offroad, hazards, roadMat, ...extra };
 }

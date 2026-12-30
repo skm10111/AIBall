@@ -12,7 +12,7 @@ const GREY = {
   night: { low: [0.045, 0.055, 0.08], mid: [0.026, 0.032, 0.05], high: [0.012, 0.016, 0.028], cloudDark: [0.012, 0.015, 0.024], cloudLight: [0.05, 0.06, 0.085], glow: 0, light: 0x9db4ff, power: 0.2, ambient: 1.1, exposure: 1.15 },
 };
 // Photo skies for dry days and sunsets. sun: where it stands in the photo (part of the width, degrees up).
-export const PHOTO = {
+const PHOTO = {
   day: { sun: [0.5952, 47.9], gain: 1.25, tint: [0.94, 1, 1.06], low: [0.62, 0.7, 0.84] },
   sunset: { sun: [0.6373, 4.4], gain: 0.4, tint: [1.2, 0.86, 0.66], low: [0.92, 0.57, 0.33] },
 };

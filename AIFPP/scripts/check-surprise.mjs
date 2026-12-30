@@ -6,7 +6,7 @@
 // All numbers are estimates from the plan of the ride. How it feels must be judged with the pictures and the sound.
 import { ENDINGS } from '../src/places.js';
 import { makePlan } from '../src/planner.js';
-import { HALF, LENGTH, makeRide, visible } from '../src/story.js';
+import { HALF, LENGTH, RIDING, makeRide, visible } from '../src/story.js';
 import { drawSheet } from './sheet.mjs';
 
 /** Seconds between the first clear sign and the moment it goes wrong. */
@@ -36,7 +36,7 @@ const glance = (ride, t) => {
   return Math.abs(ride.headYaw(t)) > 0.8 ? 'long look at the land' : null;
 };
 /** The second in which the accident can no longer be stopped: the hit, the fall or the drop. */
-export const momentOf = (ride) => Math.min(ride.hit, ride.tumble?.from ?? Infinity, ride.drop?.from ?? Infinity);
+const momentOf = (ride) => Math.min(ride.hit, ride.tumble?.from ?? Infinity, ride.drop?.from ?? Infinity);
 /** How far the rider can see something, in metres. */
 const sight = (ride, t, bright) => {
   let far = ride.plan.time === 'night' && !bright ? 45 : 160;
@@ -69,7 +69,7 @@ const covered = (ride, s, t) => ride.actors.some((a) => {
 });
 
 /** All signs before the last accident: { at: seconds before the moment, kind, what }. kind "tense" says that something may come, not what. */
-export function signsOf(ride) {
+function signsOf(ride) {
   const moment = momentOf(ride);
   const trick = TRICK.includes(ride.plan.twist);
   const from = Math.max(ride.endingAt, moment - (trick ? 1.1 : 12));
@@ -186,13 +186,13 @@ function series(n = 250) {
     if (ride.safe) continue;
     const moment = momentOf(ride);
     const add = (what, t) => {
-      if (t < 9.6 || t > moment) return;
+      if (t < RIDING || t > moment) return;
       const s = (seen[what] ??= { all: 0, bad: 0 });
       s.all++;
       if (moment - t < 4) s.bad++;
     };
     let look = null;
-    for (let t = 9.6; t < moment; t += STEP) {
+    for (let t = RIDING; t < moment; t += STEP) {
       const now = glance(ride, t);
       if (now && now !== look) add(now, t);
       look = now;

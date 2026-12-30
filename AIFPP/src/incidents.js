@@ -296,30 +296,6 @@ export function makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue,
       at('speed', m, [[-0.6, c], [0.3, c * 0.86], [2.2, c]]);
       return m + 2.4 - t0;
     },
-    burst(t0, crash) {
-      const m = t0 + 3 + (crash ? rr(1, 2.4) : 0);
-      cue('bang', m);
-      at('gust', m, [[-0.02, 0], [0.06, 0.8], [0.3, 0]]);
-      at('rough', m, [[0, 0], [0.1, 1], [1.6, 0.8], [2.4, 0]]);
-      cue('bumps', m + 0.15, { length: 1.5, gain: -2 });
-      return done(t0, crash, slip(m, crash, { long: 0.5 }));
-    },
-    brakes(t0, crash) {
-      const m = t0 + 6.4 + (crash ? rr(0, 0.8) : 0);
-      // the hands pull, the fingers shake, and the needle hardly moves
-      at('panic', m, [[-2.1, 0], [-1.7, 0.45], [-0.3, 0.6], ...(crash ? [[0, 1]] : [[0.7, 0]])]);
-      add('car', { last: crash, brake: [m - 2.6, m + 9], s: ahead(m, crash ? [[-8, real(120)], [-2.6, real(38)], [-1.2, real(17)], [0, 3.55], [2, 3.5]] : [[-8, real(120)], [-2.6, real(34)], [-1.1, 12], [0, 0], [1.2, -11], [3, -32]]), x: () => 2.1, on: [m - 11, m + 4] });
-      at('speed', m, [[-2, c], [0, c * 0.93]]);
-      cue('beep', m - 1.3, { gain: 1 });
-      calm(m - 1.9, m + 0.5);
-      if (crash) {
-        at('x', m, [[-0.3, LANE], [0, 1.4]]);
-        return m;
-      }
-      at('x', m, [[-1.3, LANE], [-0.2, -0.95], [0.7, -0.95], [2.2, LANE]]);
-      at('speed', m, [[1, c * 0.8], [2.8, c]]);
-      return m + 2.9 - t0;
-    },
     // -------------------------------------------------- cars, people, animals
     door(t0, crash) {
       const m = t0 + 3.8 + (crash ? rr(0.4, 1.6) : 0);

@@ -1,6 +1,7 @@
 // The vintage bike as the rider sees it. The eye is at 0,0,0; metres.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { V, canvas, fbm, glow, mat, mesh, rnd, rr, smooth } from './kit.js';
 import { box, capsule, smax, smin, solid } from './shapes.js';
 import { withScan } from './surface.js';
@@ -66,8 +67,8 @@ function wornPaint() {
   return { map, clearcoatRoughnessMap: rough };
 }
 
-/** free: the left hand leaves the grip in this ride, so it needs its other shapes. */
-export function buildBike(env, { free = false, rain = false } = {}) {
+/** free: the left hand leaves the grip in this ride, so it needs its other shapes. palm: it also wipes the visor with the palm. rain: beads of water. */
+export function buildBike(env, { free = false, palm = false, rain = false } = {}) {
   const scene = new THREE.Scene();
   scene.environment = env;
   const B = new THREE.Group();
@@ -385,9 +386,9 @@ export function buildBike(env, { free = false, rain = false } = {}) {
     const cuff = [s * 0.405, -0.425, -0.335];
     const elbow = [s * 0.45, -0.58, -0.08];
     /** Where the forearm goes when the hand bends back at the wrist. */
-    const cuffAt = (open) => V(...cuff).sub(V(...wrist)).applyAxisAngle(V(1, 0, 0).applyQuaternion(G.quaternion), -BEND * open).add(V(...wrist)).toArray();
+    const cuffAt = (bend, line = 0) => V(...cuff).sub(V(...wrist)).lerp(V(0, 0, 0.115).applyQuaternion(G.quaternion), line).applyAxisAngle(V(1, 0, 0).applyQuaternion(G.quaternion), -bend).add(V(...wrist)).toArray();
     // open: 0 holds the grip, 1 is a flat hand
-    const makeHand = (open) => {
+    const makeHand = (open, bend, line) => {
       const mix = (a, b) => a + (b - a) * open;
       const bones = [];
       const fingers = [0.04, 0.0145, -0.011, -0.0355].map((x, i) => {
@@ -402,17 +403,17 @@ export function buildBike(env, { free = false, rain = false } = {}) {
             y += Math.sin(angle) * step;
             z -= Math.cos(angle) * step;
             if (n) far += step;
-            return P(x + (x - 0.002) * far * 3.6 * open, y, z);
+            return P(x + (x - 0.002) * far * (line ? 0.6 : 3.6) * open, y, z);
           })];
         }
         const r = [0.0142, 0.0128, 0.0119, 0.011, 0.0098].map((q) => q * (i === 0 ? 0.9 : 1));
         bones.push([P(x * 0.55, 0.017, 0.074), j[0], 0.0165, 0.0155]);
         return j.slice(1).map((q, k) => [j[k], q, r[k], r[k + 1]]);
       });
-      const thumb = [[-0.01, 0.006, 0.07], [-0.05, 0.002, 0.042], [-0.066, -0.012, 0.018], [-0.062, -0.024, -0.004]].map((q, i) => P(...q.map((v, a) => mix(v, [[-0.01, 0.006, 0.07], [-0.05, 0.004, 0.047], [-0.074, 0.001, 0.025], [-0.091, 0, 0.004]][i][a]))));
+      const thumb = [[-0.01, 0.006, 0.07], [-0.05, 0.002, 0.042], [-0.066, -0.012, 0.018], [-0.062, -0.024, -0.004]].map((q, i) => P(...q.map((v, a) => mix(v, (line ? [[-0.01, 0.006, 0.07], [-0.044, 0.004, 0.046], [-0.059, 0.003, 0.018], [-0.063, 0.006, -0.01]] : [[-0.01, 0.006, 0.07], [-0.05, 0.004, 0.047], [-0.074, 0.001, 0.025], [-0.091, 0, 0.004]])[i][a]))));
       bones.push([thumb[0], thumb[1], 0.018, 0.0165], [thumb[1], thumb[2], 0.0155, 0.0135], [thumb[2], thumb[3], 0.0132, 0.0112]);
       bones.push([P(0.012, 0.012, 0.06), P(0.02, 0.006, 0.04), 0.024, 0.02]);
-      const end = cuffAt(open);
+      const end = cuffAt(bend, line);
       return (p) => {
         let d = capsule(p, wrist, end, 0.0285, 0.036);
         for (const q of bones) d = smin(d, capsule(p, ...q), 0.014);
@@ -431,15 +432,18 @@ export function buildBike(env, { free = false, rain = false } = {}) {
     const knuckles = [0.04, 0.0145, -0.011, -0.0355].map((x) => [P(x, 0.0425, 0.012), P(x, 0.0455, -0.012), 0.0105, 0.0095]);
     const w0 = V(...wrist);
     // the left hand can leave the grip: a few hands between closed and open, one of them is shown
-    const opens = s > 0 ? [0] : free ? [0, 0.2, 0.4, 0.6, 0.8, 1] : [0, 0.2, 0.4];
-    const poses = opens.map((open) => {
+    // after them three more for the palm on the visor: there the wrist bends to the other side. Fingers and thumb are close together, hand and arm in one line. [open, bend, line]
+    const shapes = [[0, 0]];
+    if (s < 0 && free) shapes.push(...[0.2, 0.4, 0.6, 0.8, 1].map((q) => [q, BEND * q]));
+    if (s < 0 && palm) shapes.push(...[0.2, 0.4, 0.6, 0.8, 1].map((q) => [0.93 * q, -0.25 * q, q]));
+    const poses = shapes.map(([open, bend, line = 0]) => {
       part = new THREE.Group();
       K.add(part);
-      const hand = makeHand(open);
+      const hand = makeHand(open, bend, line);
       const [from, to] = open ? [[-0.53, -0.49, -0.64], [-0.25, -0.27, -0.3]] : [lo, hi];
       add(solid(hand, from, to, open ? 0.0033 : 0.0028, { ao: 0.016, uv: 9 }), glove);
       add(solid((p) => smax(Math.min(...knuckles.map((q) => capsule(p, ...q))), -hand(p) + 0.0002, 0.001), lo, hi, 0.0028, { ao: 0.01, uv: 9 }), pad);
-      const dir = V(...cuffAt(open)).sub(w0).normalize();
+      const dir = V(...cuffAt(bend, line)).sub(w0).normalize();
       const strap = add(new THREE.TorusGeometry(0.0315, 0.0052, 10, 40), pad.clone(), ...w0.clone().addScaledVector(dir, 0.026).toArray());
       strap.material.vertexColors = false;
       strap.quaternion.setFromUnitVectors(V(0, 0, 1), dir);
@@ -486,7 +490,10 @@ export function buildBike(env, { free = false, rain = false } = {}) {
     };
     const zip = Array.from({ length: 16 }, (_, i) => onSleeve(-0.16 + i * 0.026, -0.5));
     tube(zip, 0.0032, black, 60);
-    for (let i = 0; i < 15; i++) for (const f of [0, 0.33, 0.66]) add(new THREE.BoxGeometry(0.005, 0.0022, 0.0018), brass, ...V(...zip[i]).lerp(V(...zip[i + 1]), f).addScaledVector(over, 0.0022).toArray()).quaternion.setFromUnitVectors(V(0, 0, 1), axisOf);
+    // all teeth are one part, because every separate part costs time
+    const tilt = new THREE.Quaternion().setFromUnitVectors(V(0, 0, 1), axisOf);
+    const tooth = (i, f) => new THREE.BoxGeometry(0.005, 0.0022, 0.0018).applyQuaternion(tilt).translate(...V(...zip[i]).lerp(V(...zip[i + 1]), f).addScaledVector(over, 0.0022).toArray());
+    add(mergeGeometries(zip.slice(1).flatMap((_, i) => [0, 0.33, 0.66].map((f) => tooth(i, f)))), brass);
     add(new THREE.SphereGeometry(0.0058, 20, 12), brass, ...onSleeve(-0.138, 0.35)).scale.set(1, 0.6, 1);
 
     // two fingers that reach over to the lever: the right hand brakes, the left hand pulls the clutch
@@ -497,7 +504,7 @@ export function buildBike(env, { free = false, rain = false } = {}) {
     });
     const pull = add(solid((p) => Math.min(...reach.map((q) => q.reduce((d, o) => smin(d, capsule(p, ...o), 0.004), 9))), [lo[0], lo[1], -0.66], hi, 0.0028, { ao: 0.012, uv: 9 }), glove);
     pull.visible = false;
-    hands.push({ s, hand: wristJoint, lever: leverJoint, pull, poses, sleeve, rest: G.position.clone(), turn: V(1, 0, 0).applyQuaternion(G.quaternion), back: V(0, 0, 1).applyQuaternion(G.quaternion), cuffs: [0, 0.2, 0.4, 0.6, 0.8, 1].map((q) => V(...cuffAt(q)).sub(G.position)), wrist: V(...wrist).sub(G.position), elbow: V(...elbow), run: axisOf });
+    hands.push({ s, hand: wristJoint, lever: leverJoint, pull, poses, sleeve, rest: G.position.clone(), turn: V(1, 0, 0).applyQuaternion(G.quaternion), back: V(0, 0, 1).applyQuaternion(G.quaternion), cuffs: shapes.map(([, bend, line]) => V(...cuffAt(bend, line)).sub(G.position)), wrist: V(...wrist).sub(G.position), frame: G.quaternion.clone().invert(), elbow: V(...elbow), run: axisOf });
 
     // levers, cables and mirrors
     part = L;
@@ -574,7 +581,7 @@ export function buildBike(env, { free = false, rain = false } = {}) {
     H.add(l);
     return l;
   });
-  return { scene, group: B, dial, dash, display, count, needle, lights, sun, lamp, mirrorTarget, angleOf, petrol, key, fob, soak(amount, way) {
+  return { scene, group: B, dial, dash, display, count, needle, lights, sun, lamp, mirrorTarget, angleOf, petrol, fob, soak(amount, way) {
     // rain: beads on tank and meter, darker and shinier leather and cloth
     if (!rain) return;
     water.wet.value = amount;
@@ -585,7 +592,7 @@ export function buildBike(env, { free = false, rain = false } = {}) {
     }
   }, handle({ turn, brake, clutch, twist, shake, up = 0, lift = 0, open = 0, wag = 0, to = null }) {
     // turn: bars to the left (+) or right (-). brake, clutch: 0 to 1. twist: the throttle, + is more. shake: small quick movements
-    // to = { k, at, pitch, yaw, roll, straight }: the left hand goes to a place, k 0 to 1; straight: how much the sleeve follows the hand instead of the elbow
+    // to = { k, at, elbow }: the left hand goes to a place and turns its palm to the face, k 0 to 1; hand and forearm are in one line from the elbow
     // the left hand: up = raised to greet, lift = just above the grip, open = fingers, all 0 to 1; wag = to the side and back
     turning.rotation.y = turn;
     turning.rotation.z = turn * 0.12;
@@ -593,7 +600,8 @@ export function buildBike(env, { free = false, rain = false } = {}) {
       const left = h.s < 0;
       const press = left ? clutch : brake;
       const [u, l] = left ? [up, lift] : [0, 0];
-      const shape = left && h.poses.length > 1 ? Math.min(h.poses.length - 1, Math.round(Math.min(1, open) * 5)) : 0;
+      const n = left && h.poses.length > 1 ? Math.round(Math.min(1, open) * 5) : 0;
+      const shape = to && n ? 5 + n : n;
       h.poses.forEach((p, i) => (p.visible = i === shape));
       h.hand.quaternion.setFromAxisAngle(h.turn, 1.12 * u + 0.72 * l + (left ? 0 : twist) - press * 0.08 + shake * 0.05);
       if (wag) h.hand.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(V(0, 0.35, 0.94), wag));
@@ -601,14 +609,24 @@ export function buildBike(env, { free = false, rain = false } = {}) {
       h.hand.position.copy(h.rest).add(V(-0.115 * u, 0.175 * u + 0.03 * Math.sin(Math.PI * u) + 0.052 * l, 0.035 * u + 0.02 * l));
       const k = left && to ? to.k : 0;
       if (k) {
-        const goal = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, to.yaw, to.roll, 'ZYX')).multiply(new THREE.Quaternion().setFromAxisAngle(h.turn, to.pitch));
-        h.hand.quaternion.slerp(goal, k);
+        // where the fingers and the palm point: from the grip, over a hand with its thumb up, to the flat hand on the glass
+        const pointing = (fingers, palm) => {
+          const z = fingers.clone().negate().normalize();
+          const y = palm.clone().negate();
+          y.addScaledVector(z, -y.dot(z)).normalize();
+          return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(y.clone().cross(z), y, z)).multiply(h.frame);
+        };
+        const reach = V(...to.at).sub(V(...to.elbow));
+        reach.z *= 0.25;
+        const middle = pointing(V(0.25, 0.6, -0.75), V(1, 0, 0.1));
+        const flat = pointing(reach, V(0, 0, 1));
+        h.hand.quaternion.copy(new THREE.Quaternion().slerp(middle, k).slerp(middle.clone().slerp(flat, k), k));
         h.hand.position.lerp(V(...to.at), k).add(V(0, 0.03 * Math.sin(Math.PI * k), 0));
       }
-      // the sleeve follows the wrist
+      // the sleeve follows the wrist; on the way up and down it stays in line with it, or one could look into its end
       const at = h.cuffs[shape].clone().applyQuaternion(h.hand.quaternion).add(h.hand.position);
       h.sleeve.position.copy(at);
-      h.sleeve.quaternion.setFromUnitVectors(h.run, h.elbow.clone().add(V(-0.04 * u, 0.04 * u, -0.04 * u)).sub(at).normalize().lerp(at.clone().sub(h.wrist.clone().applyQuaternion(h.hand.quaternion).add(h.hand.position)).normalize(), k * (to?.straight ?? 0)).normalize());
+      h.sleeve.quaternion.setFromUnitVectors(h.run, h.elbow.clone().add(V(-0.04 * u, 0.04 * u, -0.04 * u)).lerp(V(...(to?.elbow ?? [0, 0, 0])), k).sub(at).normalize().lerp(at.clone().sub(h.wrist.clone().applyQuaternion(h.hand.quaternion).add(h.hand.position)).normalize(), 0.85 * Math.min(1, 4 * k * (1 - k))).normalize());
       // first the fingers reach over, then they pull the lever
       const over = smooth(0.02, 0.4, press);
       const hard = smooth(0.35, 1, press);

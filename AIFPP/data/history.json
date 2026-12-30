@@ -85,5 +85,32 @@
     ],
     "song": "01-road-1-chill.mp3",
     "title": true
+  },
+  {
+    "id": "ride-2026-12-30-11-35-57",
+    "date": "2026-12-30T11:57:09.481Z",
+    "file": "ride-2026-12-30-11-35-57.mp4",
+    "seconds": 101,
+    "twist": "crash",
+    "outcome": "crash",
+    "seed": 384802116,
+    "ending": "barrier",
+    "place": "midnight-highway",
+    "road": "wide",
+    "time": "night",
+    "weather": "rain",
+    "events": [
+      "interchange",
+      "bumpy",
+      "headlight"
+    ],
+    "pauses": [
+      4.6,
+      4,
+      4,
+      16.5
+    ],
+    "song": "11-go-to-the-picnic.mp3",
+    "title": true
   }
 ]

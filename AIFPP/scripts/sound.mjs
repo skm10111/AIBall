@@ -4,12 +4,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ffmpeg } from './computer.mjs';
-import { START, curve, makeRide, random } from '../src/story.js';
+import { GO, curve, makeRide, random } from '../src/story.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const musicFolder = path.join(root, 'music');
 const SR = 48000;
 const db = (x) => 10 ** (x / 20);
+/**
+ * The order of the sound: the engine leads, wind and weather lie around it, and the music is behind the engine but always heard.
+ * Loudness in dB as the ear hears it (see `heard`); the engine has about -25. air: from here on, more wind adds only a fifth; below it, wind is lifted a little.
+ */
+const ORDER = { air: -30, music: -29 };
+// so that the melody is heard without being loud, the others leave a little room where it lies, and it leaves the bass to the engine
+const ROOM = { engine: 'equalizer=f=800:t=o:w=3:g=-6,volume=2dB', air: 'equalizer=f=900:t=o:w=3:g=-12,volume=5dB', music: 'highpass=f=90,equalizer=f=180:t=o:w=1.2:g=-3,equalizer=f=1000:t=o:w=2.5:g=3' };
 /** Calm songs that have a wilder version of the same tune, used for the last scene. */
 const TWINS = { '01-road-1-chill.mp3': '02-road-1-fight.mp3', '03-cliff-road-chill.mp3': '04-cliff-road-fight.mp3' };
 export const songs = () => fs.readdirSync(musicFolder).filter((f) => /\.(mp3|wav|ogg|m4a|flac)$/i.test(f) && !f.startsWith('song-samples')).sort();
@@ -26,6 +33,34 @@ const clip = (name, filter) => {
     clips.set(key, decode(chosen ? path.join(root, 'sounds', chosen) : path.join(root, 'sounds/source', `${name}.flac`), filter));
   }
   return clips.get(key);
+};
+/** How loud the ear hears it, in dB, ten times a second, each over `seconds`. The ear hardly hears deep tones. */
+const heard = (b, seconds) => {
+  const step = SR / 10;
+  const keep = Math.exp((-2 * Math.PI * 500) / SR);
+  const sums = [0];
+  let [x, y, sum] = [0, 0, 0];
+  for (let i = 0; i < b.length; i++) {
+    y = keep * (y + b[i] - x);
+    x = b[i];
+    sum += y * y;
+    if ((i + 1) % step === 0) sums.push(sum);
+  }
+  const half = Math.round(seconds * 5);
+  return sums.map((_, i) => {
+    const [from, to] = [Math.max(0, i - half), Math.min(sums.length - 1, i + half)];
+    return 10 * Math.log10((sums[to] - sums[from]) / (Math.max(1, to - from) * step) + 1e-12);
+  });
+};
+/** Changes the loudness in place. `change` gets the dB of a moment and returns how many dB to add. */
+const even = (b, seconds, change) => {
+  const k = heard(b, seconds).map((v) => db(change(v)));
+  for (let i = 0; i < b.length; i++) {
+    const p = (i / SR) * 10;
+    const n = Math.min(k.length - 1, Math.floor(p));
+    b[i] *= k[n] + ((k[n + 1] ?? k[n]) - k[n]) * (p - n);
+  }
+  return b;
 };
 /** Loudest third of a second, in dB. */
 const loudest = (b) => {
@@ -64,7 +99,6 @@ const CUES = {
   stones: { clip: 'stones', from: 2.4, length: 3, level: -17, untilHit: true },
   gust: { clip: 'wind-gusty', from: 6, length: 3, level: -18, in: 0.35, out: 1.4 },
   bumps: { clip: 'hit-3', bumps: true, level: -21 },
-  key: { clip: 'hit-3', from: 0, length: 0.1, level: -23, rate: 2.3, out: 0.07 },
   'lamp-off': { clip: 'hit-3', from: 0, length: 0.14, level: -20, rate: 1.7, out: 0.1 },
   steps: { clip: 'gallop', from: 8.6, length: 2.6, level: -30, rate: 0.55, in: 0.3, out: 0.8 },
   sparks: { clip: 'sparks', from: 0.5, level: -19, in: 0.04, untilHit: true },
@@ -123,33 +157,36 @@ export function makeSound(plan, out) {
   const rate = slow((t) => {
     if (ride.flying(t)) return 1.45; // the wheel turns freely in a jump
     if (t > flying) return 1.18 + 0.2 * Math.min(1, (t - flying) / 0.4);
-    const gear = t < 5.2 ? 0.55 : 0;
+    const gear = t < GO + 2.6 ? 0.55 : 0;
     return Math.max(0.68, 0.7 + (0.3 + gear) * Math.min(1.35, ride.speedKmh(t) / cruise) + 0.13 * pull(t));
   });
-  const shift = curve([[5, 1], [5.15, 0.45], [5.4, 1]]);
+  const shift = curve([[GO + 2.4, 1], [GO + 2.55, 0.45], [GO + 2.8, 1]]);
   const gain = slow((t) => shift(t) * (pull(t) < -0.25 ? Math.max(0.32, 1 + pull(t) * 1.3) : 1 + 0.25 * Math.max(0, pull(t))) * (ride.fade && t > ride.fade[1] - 0.4 ? Math.max(0, 1 - (t - ride.fade[1] + 0.4) / 0.9) : 1));
   const [e1, e2] = [clip('engine-1', 'lowpass=f=1400'), clip('engine-2')];
-  const loop = looper(clip('engine-3'), 0.4, 11, 0.5);
-  const first = curve([[0, 1], [3, 1], [4.4, 0]]);
-  const second = curve([[3, 0], [4.2, 1]]);
-  // first the key, then the starter: the sound begins later than the picture
-  add(eng, START, 4.4, (t) => at(e2, (t - START) * SR) * first(t) * db(-1));
+  const loop = looper(clip('engine-3', plan.song ? ROOM.engine : undefined), 0.4, 11, 0.5);
+  const first = curve([[0, 1], [GO + 0.4, 1], [GO + 1.8, 0]]);
+  const second = curve([[GO + 0.4, 0], [GO + 1.6, 1]]);
+  // the recording is quiet at first; the engine must be there at once
+  add(eng, 0, GO + 1.8, (t) => at(e2, (t + 0.4) * SR) * first(t) * db(-1));
   let p = 0;
   const stop = ride.safe ? end : hit;
-  add(eng, 3, stop, (t) => {
+  add(eng, GO + 0.4, stop, (t) => {
     p += rate(t) * (1 + 0.012 * Math.sin(t * 2.1) + 0.008 * Math.sin(t * 5.3));
     return loop(p) * gain(t) * second(t) * db(-1.5);
   });
 
   // --- wind of the ride, and the weather; both are quiet in the tunnel ---
   const inside = slow((t) => {
-    if (!ride.tunnel) return 0;
     const s = ride.bikeS(Math.min(t, hit));
+    // for a moment also under a bridge
+    const bridge = ride.over?.s ?? ride.ramp?.bridge;
+    if (bridge && Math.abs(s - bridge) < 12) return 0.75 * Math.max(0, Math.min(1, (8.5 - Math.abs(s - bridge)) / 4));
+    if (!ride.tunnel) return 0;
     return Math.max(0, Math.min(1, (s - ride.tunnel.from) / 6 + 0.5, (ride.tunnel.to - s) / 6 + 0.5));
   });
-  const wind = looper(clip('wind-ride', 'highpass=f=120'), 0.5, 11.5, 0.8);
+  const wind = looper(clip('wind-ride', `highpass=f=120${plan.song ? `,${ROOM.air}` : ''}`), 0.5, 11.5, 0.8);
   let wp = 0;
-  add(air, 2.6, stop, (t) => {
+  add(air, GO, stop, (t) => {
     wp++;
     const v = ride.speedKmh(t) / 88;
     return wind(wp) * 0.72 * v * v * (1 - 0.65 * inside(t)) * (1 + 0.7 * Math.abs(ride.gust(t))) * (t > flying ? 1.8 : 1);
@@ -157,7 +194,7 @@ export function makeSound(plan, out) {
   const beds = [...AMBIENT[plan.weather]];
   if (ride.place.land === 'coast') beds.push(['surf', -30]);
   for (const [name, level] of beds) {
-    const b = clip(name, 'highpass=f=60');
+    const b = clip(name, `highpass=f=60${plan.song ? `,${ROOM.air}` : ''}`);
     const k = db(level - loudest(b));
     const long = Math.min(20, b.length / SR - 2.2);
     const bed = looper(b, 0.5, long, 1.5);
@@ -259,11 +296,6 @@ export function makeSound(plan, out) {
     'storm-wind': layer('wind-gusty', -17),
     'snow-wind': layer('wind-snow', -17),
     splash: (t, { gain: own = 0 }) => (burst(t, 0.7 * db(own), 0.62, 7, 0.02), burst(t + 0.12, 0.3 * db(own), 0.3, 5, 0.08)),
-    bang: (t) => {
-      burst(t, 1.1, 0.25, 26);
-      burst(t, 1.6, 0.9, 11);
-      for (let u = 0.12; u < 1.2; u += 0.085) burst(t + u, 0.35, 0.85, 40); // the loose rubber
-    },
     crack: (t) => {
       for (const [u, a] of [[0, 0.7], [0.05, 0.35], [0.11, 0.5], [0.24, 0.3], [0.3, 0.6], [0.42, 0.25]]) burst(t + u, a, 0.45, 55);
     },
@@ -272,6 +304,58 @@ export function makeSound(plan, out) {
       const u = q - t;
       return 0.09 * [[740, 1, 5], [1480, 0.6, 7], [2210, 0.45, 9], [3120, 0.25, 14]].reduce((sum, [f, a, d]) => sum + a * Math.exp(-u * d) * Math.sin(2 * Math.PI * f * u), 0) * Math.min(1, u / 0.002);
     }),
+    // the little hammer runs round in the bell of a bicycle
+    'bike-bell': (t) => add(fx, t, Math.min(hit, t + 1), (q) => {
+      const u = q - t;
+      const strike = (u % 0.052) / 0.052;
+      const loud = u < 0.42 ? 0.55 + 0.45 * Math.exp(-strike * 3) : Math.exp(-(u - 0.42) * 7);
+      return 0.085 * loud * [[2350, 1], [2391, 0.7], [4720, 0.4], [6900, 0.16]].reduce((sum, [f, a]) => sum + a * Math.sin(2 * Math.PI * f * u), 0) * Math.min(1, u / 0.003, (1 - u) / 0.1);
+    }),
+    // a voice through a beak: a rough low tone that sinks
+    quack: (t, { gain: own = 0 }) => {
+      const pitch = 1 + 0.16 * Math.sin(t * 91);
+      add(fx, t, Math.min(hit, t + 0.2), (q) => {
+        const u = q - t;
+        const f = pitch * (330 * u - 260 * u * u);
+        let v = 0;
+        for (let h = 1; h < 14; h++) v += Math.sin(2 * Math.PI * h * f) * (Math.exp(-(((h * 330 * pitch - 1250) / 420) ** 2)) + 0.55 * Math.exp(-(((h * 330 * pitch - 2500) / 500) ** 2)) + 0.12);
+        return 0.075 * db(own) * v * Math.min(1, u / 0.012, (0.2 - u) / 0.07);
+      });
+    },
+    // the small horn of the three-wheeler
+    toot: (t) => [0, 0.2].forEach((u) => tones(fx, t + u, 0.13, [622, 740, 1244], 0.06, 0.02)),
+    // a goat or a sheep (low): a nasal tone that shakes
+    bleat: (t, { gain: own = 0, low = 0 }) => {
+      const long = low ? 0.95 : 0.75;
+      const base = low ? 235 : 340;
+      add(fx, t, Math.min(hit, t + long), (q) => {
+        const u = q - t;
+        const f = base * (u + 0.0035 * Math.sin(2 * Math.PI * 8.5 * u) - 0.09 * u * u);
+        let v = 0;
+        for (let h = 1; h < 16; h++) v += Math.sin(2 * Math.PI * h * f) * (Math.exp(-(((h * base - 800) / 320) ** 2)) + 0.7 * Math.exp(-(((h * base - 1900) / 450) ** 2)) + 0.05);
+        return 0.06 * db(own) * v * (0.72 + 0.28 * Math.sin(2 * Math.PI * 8.5 * u)) * Math.min(1, u / 0.05, (long - u) / 0.2);
+      });
+    },
+    // a crow: rough and loud, the tone sinks a little
+    caw: (t, { gain: own = 0 }) => {
+      const pitch = 1 + 0.07 * Math.sin(t * 77);
+      add(fx, t, Math.min(hit, t + 0.34), (q) => {
+        const u = q - t;
+        const f = pitch * (560 * u - 260 * u * u);
+        let v = 0;
+        for (let h = 1; h < 10; h++) v += Math.sin(2 * Math.PI * h * f + 0.9 * Math.sin(2 * Math.PI * 71 * u)) * (Math.exp(-(((h * 520 * pitch - 1500) / 600) ** 2)) + 0.1);
+        return 0.075 * db(own) * v * (0.7 + 0.3 * Math.sin(2 * Math.PI * 71 * u)) * Math.min(1, u / 0.02, (0.34 - u) / 0.12);
+      });
+    },
+    // the horn of the bathtub: air is pressed out, then it goes back in
+    'rubber-duck': (t) => {
+      for (const [from, long, low, high] of [[0, 0.13, 1500, 2300], [0.15, 0.08, 2100, 1700]])
+        add(fx, t + from, Math.min(hit, t + from + long), (q) => {
+          const u = (q - t - from) / long;
+          const f = long * (low * u + ((high - low) * u * u) / 2);
+          return 0.09 * [1, 0.5, 0.22].reduce((sum, a, h) => sum + a * Math.sin(2 * Math.PI * (h + 1) * f), 0) * Math.min(1, u / 0.1, (1 - u) / 0.25);
+        });
+    },
     'train-horn': trainHorn,
     train: trainRun,
     'radar-green': (t) => (tones(fx, t, 0.14, [1047], 0.13), tones(fx, t + 0.15, 0.28, [1568], 0.13, 0.03)),
@@ -318,6 +402,9 @@ export function makeSound(plan, out) {
   }
   for (let i = 0; i < N; i++) fx[i] += echo[i];
 
+  // a storm at full speed must not cover the engine and the music; gusts are still heard
+  even(air, 1.2, (v) => (v > ORDER.air ? 0.8 * (ORDER.air - v) : Math.min(2.5, 0.5 * (ORDER.air - v))));
+
   // --- the hit, then the dark: dying engine, a long far horn, the last piece, silence ---
   if (!ride.safe) {
     const long = ['rocks', 'off-hill', 'train', 'logs', 'collapse', 'bridge', 'avalanche', 'mudslide', 'crossing'].includes(plan.ending);
@@ -363,19 +450,19 @@ export function makeSound(plan, out) {
   // --- music ---
   if (plan.song) {
     const file = path.join(musicFolder, path.basename(plan.song));
-    const main = decode(file);
-    const quiet = slow((t) => (plan.pauses ? ride.calm.filter(([a]) => a < ride.endingAt) : ride.calm).reduce((k, [a, b]) => Math.min(k, 1 - 0.9 * Math.max(0, Math.min(1, (t - a) / 0.12 + 1, (b - t) / 0.5 + 1))), 1));
-    const body = (b) => {
-      let sum = 0;
-      const n = Math.min(b.length, 60 * SR);
-      for (let i = 0; i < n; i += 4) sum += b[i] ** 2;
-      return 10 * Math.log10((sum * 4) / n + 1e-12);
+    // every song equally loud, and its quiet parts not lost
+    const song = (f) => {
+      const b = decode(f, ROOM.music);
+      const all = heard(b, 1).filter((v) => v > -60).sort((x, y) => x - y);
+      const usual = all[Math.floor(all.length / 2)] ?? ORDER.music;
+      return even(b, 3, (v) => ORDER.music - usual + Math.max(-5, Math.min(7, 0.7 * (usual - v))));
     };
+    const main = song(file);
+    const quiet = slow((t) => (plan.pauses ? ride.calm.filter(([a]) => a < ride.endingAt) : ride.calm).reduce((k, [a, b]) => Math.min(k, 1 - 0.9 * Math.max(0, Math.min(1, (t - a) / 0.12 + 1, (b - t) / 0.5 + 1))), 1));
     const twin = TWINS[path.basename(plan.song)];
     // in the calm rides the music does not change before the last accident: it would give it away
-    const other = !plan.pauses && twin && fs.existsSync(path.join(musicFolder, twin)) ? decode(path.join(musicFolder, twin)) : null;
+    const other = !plan.pauses && twin && fs.existsSync(path.join(musicFolder, twin)) ? song(path.join(musicFolder, twin)) : null;
     const turn = ride.endingAt;
-    const songGain = db(-21.5 - body(main));
     // a long ride needs the song again: its end and its beginning lie over each other for four seconds
     const loopSong = (b) => {
       const X = Math.min(4 * SR, b.length / 4);
@@ -389,12 +476,11 @@ export function makeSound(plan, out) {
     };
     const [m1, m2] = [loopSong(main), other && loopSong(other)];
     const rise = curve([[1.5, 0], [4, 0.6], [6, 1], [turn, 1], [Math.max(turn + 1, hit - 0.5), ride.safe || plan.pauses ? 1 : 1.3]]);
-    const m2Gain = other ? db(-21.5 - body(other)) : 0;
     const leave = ride.safe ? curve([[end - 2.4, 1], [end - 0.2, 0]]) : () => 1;
     add(music, 1.5, stop, (t) => {
       const change = other ? Math.max(0, Math.min(1, (t - turn) / 0.35)) : 0;
-      const a = change < 1 ? m1((t - 1.5) * SR) * songGain * (1 - change) : 0;
-      const b = change > 0 ? m2((t - turn) * SR) * m2Gain * change : 0;
+      const a = change < 1 ? m1((t - 1.5) * SR) * (1 - change) : 0;
+      const b = change > 0 ? m2((t - turn) * SR) * change : 0;
       return (a + b) * rise(t) * quiet(t) * leave(t) * (1 - 0.35 * inside(t));
     });
   }
@@ -416,7 +502,7 @@ export function makeSound(plan, out) {
     for (let i = Math.round(a * SR); i < Math.round(z * SR); i++) sum += b[i] ** 2;
     return Math.round(10 * Math.log10(sum / ((z - a) * SR) + 1e-9));
   };
-  return { hit, end, levels: Object.fromEntries(Object.entries(parts).map(([k, b]) => [k, { ride: level(b, 9, hit - 1), lastSecond: level(b, hit - 1, hit), hit: level(b, hit, Math.min(end, hit + 0.4)), lastPart: level(b, end - 1.2, end) }])), info: spawnSync(ffmpeg, ['-hide_banner', '-nostats', '-i', out, '-af', 'ebur128,volumedetect', '-f', 'null', '-'], { encoding: 'utf8' }).stderr };
+  return { hit, end, parts, levels: Object.fromEntries(Object.entries(parts).map(([k, b]) => [k, { ride: level(b, 9, hit - 1), lastSecond: level(b, hit - 1, hit), hit: level(b, hit, Math.min(end, hit + 0.4)), lastPart: level(b, end - 1.2, end) }])), info: spawnSync(ffmpeg, ['-hide_banner', '-nostats', '-i', out, '-af', 'ebur128,volumedetect', '-f', 'null', '-'], { encoding: 'utf8' }).stderr };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

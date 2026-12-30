@@ -30,13 +30,15 @@ export const loadScans = async (look) => {
 
 const VALUE = `float sh(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 float sn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(sh(i),sh(i+vec2(1,0)),f.x),mix(sh(i+vec2(0,1)),sh(i+1.),f.x),f.y);}
+// two places of a picture, mixed; most points need only one of them
+vec4 mixed(sampler2D t,vec2 a,vec2 b,vec2 dx,vec2 dy,float m){vec4 c=vec4(0.);if(m<1.)c=textureGrad(t,a,dx,dy)*(1.-m);if(m>0.)c+=textureGrad(t,b,dx,dy)*m;return c;}
 `;
 
 // The scan is only 3 m long, so patches of it are moved around at random and
 // softly mixed. That way its cracks do not come back every 3 m.
 const HEAD = `uniform sampler2D scanColor,scanRough;uniform float grain;
 vec2 scanA,scanB,scanDx,scanDy;float scanMix,scanPaint;
-${VALUE}vec4 scan(sampler2D t){return mix(textureGrad(t,scanA,scanDx,scanDy),textureGrad(t,scanB,scanDx,scanDy),scanMix);}
+${VALUE}vec4 scan(sampler2D t){return mixed(t,scanA,scanB,scanDx,scanDy,scanMix);}
 `;
 const COLOR = `#include <map_fragment>
 { vec2 m=vMapUv*vec2(8.4,18.);
@@ -77,22 +79,25 @@ vec3 gBump;
 ${VALUE}
 void soilAt(vec2 p,out vec3 c,out vec2 b){
   float k=sn(p*.23)*8.,i=floor(k),m=smoothstep(.3,.7,k-i);vec2 q=p/4.,dx=dFdx(q),dy=dFdy(q),A=q+sin(vec2(3.,7.)*i),B=q+sin(vec2(3.,7.)*(i+1.));
-  c=mix(textureGrad(soilColor,A,dx,dy),textureGrad(soilColor,B,dx,dy),m).rgb/vec3(.306,.178,.08);
-  b=mix(textureGrad(soilBumps,A,dx,dy),textureGrad(soilBumps,B,dx,dy),m).xy*2.-1.;}
+  c=mixed(soilColor,A,B,dx,dy,m).rgb/vec3(.306,.178,.08);
+  b=mixed(soilBumps,A,B,dx,dy,m).xy*2.-1.;}
 // every rock face is drawn twice, 5 m and 19 m wide, so that it has both cracks and ledges
-void rockAt(vec2 p,out vec3 c,out vec2 b){
-  vec2 q=p/5.,r=p.yx*vec2(1.,-1.)/19.+.37;
-  c=texture2D(rockColor,q).rgb/vec3(.231,.146,.083)*mix(vec3(1.),texture2D(rockColor,r).rgb/vec3(.231,.146,.083),.75);
-  vec2 l=texture2D(rockBumps,r).xy*2.-1.;b=texture2D(rockBumps,q).xy*2.-1.+vec2(-l.y,l.x)*.8;}
+void rockAt(vec2 p,vec2 dx,vec2 dy,out vec3 c,out vec2 b){
+  vec2 turn=vec2(1.,-1.)/19.,q=p/5.,r=p.yx*turn+.37,qx=dx/5.,qy=dy/5.,rx=dx.yx*turn,ry=dy.yx*turn;
+  c=textureGrad(rockColor,q,qx,qy).rgb/vec3(.231,.146,.083)*mix(vec3(1.),textureGrad(rockColor,r,rx,ry).rgb/vec3(.231,.146,.083),.75);
+  vec2 l=textureGrad(rockBumps,r,rx,ry).xy*2.-1.;b=textureGrad(rockBumps,q,qx,qy).xy*2.-1.+vec2(-l.y,l.x)*.8;}
 `;
 const GROUND = `#include <color_fragment>
 { vec3 N=normalize(gN);if(N.y<0.)N=-N;
-  vec3 c,cx,cz;vec2 b,bx,bz;soilAt(vec2(gW.x,-gW.z),c,b);vec3 bump=vec3(b.x,0.,-b.y);
-  rockAt(vec2(gW.z,gW.y),cx,bx);rockAt(vec2(gW.x,gW.y),cz,bz);
-  float side=smoothstep(.35,.65,abs(N.x)/(abs(N.x)+abs(N.z)+1e-4));
-  vec3 rc=mix(cz,cx,side),rb=mix(vec3(bz.x,bz.y,0.),vec3(0.,bx.y,bx.x),side);
+  vec3 c,gX=dFdx(gW),gY=dFdy(gW);vec2 b;soilAt(vec2(gW.x,-gW.z),c,b);vec3 bump=vec3(b.x,0.,-b.y);
   float stone=steepness*smoothstep(.12,.34,1.-N.y+(sn(gW.xz*.35)-.5)*.16);
-  c=mix(c,rc,stone);bump=mix(bump,rb*1.3,stone);
+  if(stone>0.){ // most of the land is flat and needs no rock
+    vec3 cx=vec3(0.),cz=vec3(0.);vec2 bx=vec2(0.),bz=vec2(0.);
+    float side=smoothstep(.35,.65,abs(N.x)/(abs(N.x)+abs(N.z)+1e-4));
+    if(side>0.)rockAt(gW.zy,gX.zy,gY.zy,cx,bx);
+    if(side<1.)rockAt(gW.xy,gX.xy,gY.xy,cz,bz);
+    c=mix(c,mix(cz,cx,side),stone);bump=mix(bump,mix(vec3(bz.x,bz.y,0.),vec3(0.,bx.y,bx.x),side)*1.3,stone);
+  }
   // snow covers most of it
   float snow=smoothstep(.3,.6,min(diffuseColor.r,diffuseColor.b));
   c=mix(vec3(dot(c,vec3(.33))),c,.5);
