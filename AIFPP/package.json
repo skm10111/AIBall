@@ -12,6 +12,8 @@
     "rider": "node scripts/check-rider.mjs",
     "roads": "node scripts/check-roads.mjs",
     "funny": "node scripts/check-funny.mjs",
+    "intro": "node scripts/check-intro.mjs",
+    "order": "node scripts/order.mjs",
     "clean": "node scripts/clean.mjs",
     "speed": "node scripts/speed.mjs"
   },

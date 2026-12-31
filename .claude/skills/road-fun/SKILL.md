@@ -52,7 +52,7 @@ Run in `AIFPP/`, all at the same time in one tool call:
 4. Choose 3 for one run (a user's idea counts as one). They must differ in who, where and how: one beside us, one in front, one at the roadside.
 5. Say in one line for each: what happens, and why it is funny. Then go on.
 
-Built so far, do not build them again: **cyclist** (80 km/h), **cow-car** (cow in an open car), **sofa** (newspaper, lamp, tea), **ducks** (a row that stares), **bathtub** (rubber duck as the horn, soap bubbles), **scarecrow** (waves at the second look, stiff again in the mirror), **hay** (tiny three-wheeler, front wheel in the air), **goat** (on the cab, eats the cabbages, the driver greets), **runner** (water, watch, later exercises at the road), **bus-stop** (sheep in a row, we are not the bus).
+Built so far, do not build them again: **cyclist** (80 km/h), **cow-car** (cow in an open car), **sofa** (newspaper, lamp, tea), **ducks** (a row that stares), **bathtub** (rubber duck as the horn, soap bubbles), **scarecrow** (waves at the second look, stiff again in the mirror), **hay** (tiny three-wheeler, front wheel in the air), **goat** (on the cab, eats the cabbages, the driver greets), **runner** (water, watch, later exercises at the road), **bus-stop** (sheep in a row, we are not the bus), **snowman** (wants a lift in the sun, later waves from an open car), **rowboat** (rows on the road, looks at us, leaves us behind), **piano** (pianist on a small truck, the sheets fly away).
 
 Ideas, not a list to finish:
 
@@ -61,8 +61,6 @@ Ideas, not a list to finish:
 | Sheep in charge | A sheep stands in the road, looks at us, and does not care about the horn |
 | Signs that talk | "SLOW", then "SLOWER", then "TOO SLOW" |
 | Snail with a number | A sign "RACE TODAY", then a snail with a start number |
-| Piano | Somebody plays the piano on an open trailer, and nods to us |
-| Snowman | Stands in the desert sun with a suitcase and a thumb out |
 | Washing | A car with a clothes line on the roof, and a shirt flies at us |
 | Wheel | A single wheel overtakes us; later a car on three wheels stands there |
 

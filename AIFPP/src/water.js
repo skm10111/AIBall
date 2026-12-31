@@ -50,7 +50,7 @@ export const withBeads = (material, water, where, lens = 0) => {
 };
 
 /** The visor. Works on the finished picture; the glass is so near that everything on it is a little soft. */
-export const VISOR = `uniform vec3 water,dust,dustColor;uniform float front,smear,snowy,near,time;
+export const VISOR = `uniform vec3 water,dust,dustColor;uniform float front,smear,snowy,near,time,fog,fogLight,swept;uniform sampler2D scribble;
 const vec2 PX=vec2(1080.,1920.);
 /** The part that the hand can reach: a wide band, bent like the way of an arm. */
 float band(vec2 p){float e=.03*(n(p*vec2(9.,14.))-.5);float y=p.y-.565+.22*(p.x-.55)*(p.x-.55);return smoothstep(.235,.185,abs(y)+e)*smoothstep(.0,.08,p.x+e)*smoothstep(1.,.9,p.x+e);}
@@ -75,7 +75,7 @@ vec3 runner(vec2 p){
   return head>line?vec3(d,head):vec3((p.x-x)*1080./6.,0.,line);}
 vec3 visor(sampler2D t,vec2 p){
   vec3 c=texture2D(t,p).rgb;
-  float most=max(max(max(water.x,water.y),max(dust.x,dust.y)),smear);if(most*near<.01)return c;
+  float most=max(max(max(water.x,water.y),max(dust.x,dust.y)),smear);if(max(most,fog)*near<.01)return c;
   if(max(water.x,water.y)>.01){
     vec3 a=drops(p,104.,3.),b=drops(p,58.,19.),e=drops(p,27.,41.),r=runner(p);
     if(b.z>a.z)a=b;if(e.z>a.z)a=e;if(r.z>a.z)a=r;
@@ -95,5 +95,10 @@ vec3 visor(sampler2D t,vec2 p){
     float s=band(p)*passed(p)*smear*near;float l=n(vec2(p.x*3.,(p.y+.22*(p.x-.55)*(p.x-.55))*110.));
     vec3 w=(texture2D(t,p+vec2(.012,.002)).rgb+texture2D(t,p-vec2(.014,.001)).rgb+texture2D(t,p+vec2(.004,-.004)).rgb)/3.;
     c=mix(c,w*1.04+.015,s*smoothstep(.35,.8,l)*.8);}
+  if(fog>.01){ // breath on the glass, and what a finger wrote in it
+    float ink=texture2D(scribble,p).r,a=fog*near*(1.-swept*band(p)*passed(p));
+    vec3 s=vec3(0.);for(int i=0;i<16;i++){float r=float(i)*2.4;s+=texture2D(t,clamp(p+vec2(cos(r),sin(r)*.5625)*.03*sqrt(float(i)/16.),.002,.998)).rgb;}s/=16.;
+    vec3 milk=s*.34+fogLight*vec3(.6,.64,.67)*(.86+.2*fbm(p*vec2(5.,9.)))+.03*(n(p*PX*.35)-.5);
+    c=mix(mix(c,milk,.9*a),c*.62,a*smoothstep(.15,.7,ink)*.93);}
   return c;}
 `;

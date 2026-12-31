@@ -8,7 +8,8 @@ import { withScan } from './surface.js';
 import { ball, barrier, box as carton, branch, cow, dog, heap, load, log, person, trunk } from './things.js';
 import { loco, racer, superbike, wagon } from './special.js';
 import { biker, haywagon, tractor } from './travellers.js';
-import { bathtub, busstop, cowcar, cyclist, ducks, goattruck, haytrike, jogger, scarecrow, sofa } from './funny.js';
+import { bus, drones, frontSign, gantry, plane, signtrailer, snowyBack, tvRoom } from './intro-models.js';
+import { bathtub, busstop, cowcar, cyclist, ducks, goattruck, haytrike, jogger, pianotruck, rowboat, scarecrow, snowman, sofa } from './funny.js';
 
 export const dark = () => mat(0x161616, 0.75);
 export const glass = () => mat(0x0a0d11, 0.05, 0.3);
@@ -165,6 +166,7 @@ function van(spec) {
   mesh(g, new RoundedBoxGeometry(0.05, 0.2, 0.05, 2, 0.02), chrome(), 0.09, 1.08, rear + 0.02);
   mesh(g, new RoundedBoxGeometry(1.86, 0.2, 0.16, 3, 0.05), dark(), 0, 0.42, rear);
   mesh(g, new THREE.PlaneGeometry(0.5, 0.14), plate(), -0.4, 0.9, rear + 0.012);
+  if (spec.snow) snowyBack(g, spec);
   shadowUnder(g, 1.95, 2.5, -2.5);
   return g;
 }
@@ -215,7 +217,9 @@ function truck(spec) {
   const side = withScan(mat(0xffffff, 0.7, 0.1, { map: sideMap }), 'ribbed', { size: 2.7, grain: 0.45, bumps: 0.8 });
   const steel = mat(0x8d8d8c, 0.35, 0.9);
   const black = mat(0x1b1a19, 0.8);
-  if (spec.load) load(g, spec.load);
+  if (spec.front) frontSign(g);
+  if (spec.load === 'tv') tvRoom(g, spec);
+  else if (spec.load) load(g, spec.load);
   else mesh(g, new THREE.BoxGeometry(2.5, 2.75, 8.6), [side, side, paint, paint, mat(0xffffff, 0.55, 0.1, { map: back }), paint], 0, 2.45, -4.3);
   if (!spec.load) for (const x of [-0.86, -0.3, 0.3, 0.86]) {
     mesh(g, new THREE.CylinderGeometry(0.02, 0.02, 2.6, 10), steel, x, 2.45, 0.05);
@@ -377,4 +381,4 @@ function rock(spec) {
   return g;
 }
 
-export const buildVehicle = (spec) => ({ car, van, truck, deer, doe, rock, racer, superbike, biker, cyclist, cowcar, sofa, bathtub, scarecrow, haytrike, goattruck, jogger, busstop, ducks, tractor, haywagon, loco, wagon, ball, barrier, box: carton, branch, cow, dog, heap, log, person, trunk })[spec.kind](spec);
+export const buildVehicle = (spec) => ({ car, van, truck, deer, doe, rock, racer, superbike, biker, cyclist, cowcar, sofa, bathtub, scarecrow, haytrike, goattruck, jogger, busstop, snowman, rowboat, pianotruck, ducks, tractor, haywagon, loco, wagon, ball, barrier, box: carton, branch, cow, dog, heap, log, person, trunk, gantry, bus, plane, drones, signtrailer: (q) => signtrailer(q, buildVehicle) })[spec.kind](spec);

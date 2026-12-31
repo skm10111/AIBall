@@ -2,14 +2,17 @@
 // Units: seconds, metres, km/h. "s" is the distance along the road, "x" is sideways
 // (0 = the line between the two lanes, + = right). The same plan always gives the same ride.
 import { makeIncidents } from './incidents.js';
+import { makeIntroScenes } from './intros.js';
 import { ENDINGS, EVENTS, INCIDENTS, PLACES } from './places.js';
 import { EXTRA, buildWays } from './ways.js';
 
 export const FPS = 30;
+/** The pause menu after the hit (menu.js): seconds from the hit on, and how long the video still runs. */
+export const MENU = { long: 2, open: 0.5, click: 1.5, close: 1.8 };
 export const LANE = 1.9;
 /** Rear and front of each vehicle, measured from its own origin. */
-export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], doe: [-0.9, 0.9], racer: [-2.1, 2.1], superbike: [-1, 1], biker: [-1.05, 1.05], cyclist: [-0.9, 0.85], cowcar: [-1.85, 1.85], sofa: [-0.8, 1], bathtub: [-1.35, 1.1], scarecrow: [-0.3, 0.3], haytrike: [-1.85, 1.55], goattruck: [-2.25, 2.25], jogger: [-0.45, 0.45], busstop: [-1.3, 4], ducks: [-6, 6], tractor: [-1.7, 2.05], haywagon: [-2.3, 2.3], loco: [-8.5, 8.5], wagon: [-8, 8], box: [-0.4, 0.4], log: [-0.24, 0.24], ball: [-0.12, 0.12], person: [-0.25, 0.25], dog: [-0.45, 0.45], cow: [-1.15, 1.15], trunk: [-0.35, 0.35], branch: [-0.3, 0.3], barrier: [-0.12, 0.12], heap: [-4.2, 4.2] };
-export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, doe: 0.3, racer: 0.86, superbike: 0.35, biker: 0.42, cyclist: 0.32, cowcar: 0.95, sofa: 1.02, bathtub: 0.6, scarecrow: 1.1, haytrike: 1.2, goattruck: 0.95, jogger: 0.35, busstop: 0.9, ducks: 5.5, tractor: 1.02, haywagon: 1.08, loco: 1.5, wagon: 1.45, box: 0.42, log: 1.75, ball: 0.12, person: 0.25, dog: 0.15, cow: 0.36, trunk: 3.7, branch: 1.5, barrier: 1.6, heap: 7.5 };
+export const LENGTH = { car: [-2.25, 2.25], van: [-2.6, 2.6], truck: [0, 11.6], deer: [-0.9, 0.9], rock: [-0.8, 0.8], doe: [-0.9, 0.9], racer: [-2.1, 2.1], superbike: [-1, 1], biker: [-1.05, 1.05], cyclist: [-0.9, 0.85], cowcar: [-1.85, 1.85], sofa: [-0.8, 1], bathtub: [-1.35, 1.1], scarecrow: [-0.3, 0.3], haytrike: [-1.85, 1.55], goattruck: [-2.25, 2.25], jogger: [-0.45, 0.45], busstop: [-1.3, 4], snowman: [-0.6, 0.6], rowboat: [-1.7, 1.95], pianotruck: [-3.3, 2.25], ducks: [-6, 6], tractor: [-1.7, 2.05], haywagon: [-2.3, 2.3], loco: [-8.5, 8.5], wagon: [-8, 8], box: [-0.4, 0.4], log: [-0.24, 0.24], ball: [-0.12, 0.12], person: [-0.25, 0.25], dog: [-0.45, 0.45], cow: [-1.15, 1.15], trunk: [-0.35, 0.35], branch: [-0.3, 0.3], barrier: [-0.12, 0.12], heap: [-4.2, 4.2], gantry: [-0.3, 0.3], bus: [-4, 4], plane: [-30, 4], signtrailer: [-1.3, 8.3], drones: [-1, 1] };
+export const HALF = { car: 0.95, van: 1, truck: 1.25, deer: 0.3, rock: 0.8, doe: 0.3, racer: 0.86, superbike: 0.35, biker: 0.42, cyclist: 0.32, cowcar: 0.95, sofa: 1.02, bathtub: 0.6, scarecrow: 1.1, haytrike: 1.2, goattruck: 0.95, jogger: 0.35, busstop: 0.9, snowman: 1.1, rowboat: 1.75, pianotruck: 0.95, ducks: 5.5, tractor: 1.02, haywagon: 1.08, loco: 1.5, wagon: 1.45, box: 0.42, log: 1.75, ball: 0.12, person: 0.25, dog: 0.15, cow: 0.36, trunk: 3.7, branch: 1.5, barrier: 1.6, heap: 7.5, gantry: 0.1, bus: 1.2, plane: 5, signtrailer: 1.15, drones: 0.1 };
 /** So many of the looks around during calm riding go to the fuel or the mirror, 0 to 1. */
 const HABIT = 0.14;
 /** How often the left hand lets go and stretches in a long quiet stretch. */
@@ -231,14 +234,27 @@ export function makeRide(plan) {
   const scenes = makeIncidents({ ride, plan, c, wide, place, LANE, at, head, cue, add, ahead, lookAway, rr, pick });
 
   // ---------------------------------------------------------------- the start
-  keys.speed.push([0, 0], [GO, 0], [GO + 2.4, c * 0.5], [GO + 2.8, c * 0.52], [GO + 5, c * 0.85], [GO + 6.7, c]);
-  keys.x.push([0, 2.7], [GO, 2.7], [GO + 2.5, LANE]);
-  keys.yaw.push([0, 0]);
-  keys.pitch.push([0, -0.44], [GO - 0.8, -0.44], [GO, -0.17], [GO + 5.4, -0.17]);
-  keys.rough.push([0, 0]);
-  keys.gust.push([0, 0]);
-  keys.zoom.push([0, 1]);
-  keys.panic.push([0, 0]);
+  // new videos begin in the middle of the ride. Older ones stand first, and stay so when they are made again
+  ride.running = plan.start === 'riding';
+  if (ride.running) {
+    for (const [name, v] of Object.entries(rest)) if (!plan.intro || ['rough', 'gust', 'panic'].includes(name)) keys[name].push([0, v]);
+    if (plan.intro) {
+      const own = random(plan.seed ^ 0x19e6b5);
+      makeIntroScenes({ ride, c, wide, place, LANE, at, head, cue, blink, curve, greet, lookAway, shoulder, rnd: own, pick: (list) => list[Math.floor(own() * list.length)],
+        add: (kind, spec) => add(kind, { color: 0x8c1f1a, intro: true, ...spec }) })[plan.intro]();
+      // what an intro does not say is as always
+      for (const name of ['speed', 'x', 'yaw', 'pitch', 'zoom']) if (!keys[name].length) keys[name].push([0, rest[name]]);
+    }
+  } else {
+    keys.speed.push([0, 0], [GO, 0], [GO + 2.4, c * 0.5], [GO + 2.8, c * 0.52], [GO + 5, c * 0.85], [GO + 6.7, c]);
+    keys.x.push([0, 2.7], [GO, 2.7], [GO + 2.5, LANE]);
+    keys.yaw.push([0, 0]);
+    keys.pitch.push([0, -0.44], [GO - 0.8, -0.44], [GO, -0.17], [GO + 5.4, -0.17]);
+    keys.rough.push([0, 0]);
+    keys.gust.push([0, 0]);
+    keys.zoom.push([0, 1]);
+    keys.panic.push([0, 0]);
+  }
 
   // ---------------------------------------------------------------- middle events; each returns its length
   const events = {
@@ -579,6 +595,76 @@ export function makeRide(plan) {
       cue('bleat', m - 3.6, { low: 1, gain: -3 });
       for (const [u, gain] of [[-1.35, 0], [-0.75, -3], [0.1, -5]]) cue('bleat', m + u, { low: 1, gain });
       return m - t0 + 5 + late;
+    },
+    // funny: a snowman in the sun wants a lift. We ride past. A moment later an open car overtakes us, and there it sits and waves
+    snowman(t0) {
+      const m = t0 + 6; // we are beside it
+      const swap = m + 1.1;
+      const left = ['cliff', 'coast'].includes(place.land);
+      const x = left ? -5.4 : 5.5;
+      const way = left ? 1 : -1;
+      const wear = Math.floor(rnd() * 3);
+      const long = m - t0 + 8.8;
+      ride.straights.push([t0 - 1, t0 + long]);
+      ride.level.push([t0 - 1, m + 2]);
+      ride.busy.push([t0 - 1, t0 + long]);
+      if (left) ride.open.push({ at: m, off: 0, half: 3, left: true, ground: false });
+      else ride.space.push(m);
+      add('snowman', { parked: true, wear, arm: -way, s: (r) => () => r.bikeS(m), x: () => x, y: () => shoulder(x), swing: () => Math.PI + way * 0.35, eye: (t) => ({ x: ride.bikeX(t), s: ride.bikeS(t) }), sad: curve([[m - 0.9, 0], [m - 0.1, 1]]), on: [t0 - 4, swap] });
+      add('cowcar', {
+        snowman: true, wear, s: ahead(m, [[1.1, -46], [3.2, -10], [4.5, 3], [5.1, 4.3], [7, 4.9], [8, 9], [9.6, 34], [12, 110]], 0.3, 2.2),
+        x: curve([[m + 7.6, -1.8], [m + 9.6, LANE - 0.3]]), look: curve([[m + 4.6, 0], [m + 5.1, 1], [m + 7.6, 1], [m + 8.2, 0]]), on: [swap, m + 13],
+      });
+      at('speed', t0, [[0.2, c], [2.6, 27], [m - t0 + 0.2, 27], [m - t0 + 3.4, c * 0.85], [m - t0 + 7.2, c * 0.85], [m - t0 + 8.8, c]]);
+      at('x', m, [[2.6, LANE], [4, LANE + 0.35], [7.6, LANE + 0.35], [8.8, LANE]]);
+      const see = (u) => way * Math.atan(Math.abs(x - LANE) / (u * 7.5));
+      head(m, [[-4.6, { yaw: see(3.4), pitch: -0.05, zoom: 3 }, true], [-2.5, { yaw: see(1.25), pitch: -0.05, zoom: 1.9 }], [-0.7, {}]]);
+      // no room on this bike
+      head(m, [[0.5, { yaw: 0.12 }], [0.95, { yaw: -0.12 }], [1.4, {}], [4.1, { yaw: 0.62, pitch: -0.1, zoom: 1.35 }], [7.4, { yaw: 0.2, pitch: -0.12, zoom: 1.4 }], [8.3, {}]]);
+      cue('beep', m - 1.2, { gain: -8 });
+      cue('car-pass', m + 1.4, { gain: -6 });
+      for (const u of [5.5, 5.85]) cue('toot', m + u);
+      return long;
+    },
+    // funny: somebody rows a boat on wheels in front of us, and so looks at us all the time. A nod, a glance at the way, and then he rows away from us
+    rowboat(t0) {
+      const go = t0 + 7;
+      const long = 13.4;
+      ride.straights.push([t0, t0 + long]);
+      ride.level.push([t0 + 1, t0 + long]);
+      ride.busy.push([t0 - 1, t0 + long]);
+      const faster = (t) => Math.max(0, t - go);
+      const turns = (t) => 3.7 * (t - t0) + 7.5 * faster(t) ** 2 / (faster(t) + 0.9);
+      add('rowboat', {
+        wear: Math.floor(rnd() * 3), turns, s: ahead(t0, [[-5, 150], [0, 46], [2.4, 9], [3.8, 5.2], [7, 4.9], [8.2, 7], [9.6, 17], [11.4, 48], [14, 130]], 0.25, 175 / c), x: () => LANE,
+        hail: curve([[t0 + 4, 0], [t0 + 4.2, 1], [t0 + 5, 1], [t0 + 5.2, 0]]), glance: curve([[t0 + 5.4, 0], [t0 + 5.8, 1], [t0 + 6.3, 1], [t0 + 6.7, 0]]), on: [t0 - 6, t0 + 15],
+      });
+      at('speed', t0, [[0.2, c], [2.8, c * 0.7], [7.4, c * 0.7], [10.4, c + 14], [11.6, c + 14], [13.2, c]]);
+      head(t0, [[1.1, { yaw: 0, pitch: -0.1, zoom: 1.7 }, true], [3.7, { yaw: 0, pitch: -0.1, zoom: 1.7 }], [8.9, { yaw: 0, pitch: -0.42, zoom: 3.6 }], [9.75, { yaw: 0, pitch: -0.1, zoom: 1.8 }]]);
+      head(t0, [[11.4, { yaw: 0.12, zoom: 1.4 }], [11.85, { yaw: -0.12, zoom: 1.4 }], [12.3, {}]], { yaw: 0, pitch: -0.1, zoom: 1.8 });
+      // the blades meet the road at the beginning of each stroke
+      for (let n = Math.ceil(turns(t0 + 2.6) / (2 * Math.PI)), t = t0 + 2.6; t < t0 + 10.6; t += 0.01) if (turns(t) >= n * 2 * Math.PI) (cue('oar', t, { gain: t > t0 + 9.4 ? -7 : t < t0 + 3.6 ? -5 : 0 }), n++);
+      cue('beep', t0 + 3.9, { gain: -8 });
+      return long;
+    },
+    // funny: a small truck overtakes us with a grand piano, and somebody in a tailcoat plays it. We nod with the beat, and the music sheets fly past us
+    piano(t0) {
+      const long = 13.4;
+      ride.straights.push([t0, t0 + long]);
+      ride.busy.push([t0 - 1, t0 + long]);
+      add('pianotruck', {
+        wear: Math.floor(rnd() * 3), s: ahead(t0, [[-4, -100], [0, -34], [2.4, -9], [4.2, 5.6], [5.2, 7.2], [8.8, 7.8], [10.2, 12.5], [12, 28], [15.5, 110]], 0.3, 1.9),
+        x: curve([[t0 + 9.4, -1.8], [t0 + 11.6, LANE - 0.2]]), eye: (t) => ({ x: ride.bikeX(t), s: ride.bikeS(t) }), nod: curve([[t0 + 6.7, 0], [t0 + 7.1, 1], [t0 + 8.2, 1], [t0 + 8.6, 0]]), on: [t0 - 4, t0 + 15.5],
+      });
+      at('x', t0, [[2.4, LANE], [4, LANE + 0.35], [9.4, LANE + 0.35], [11.4, LANE]]);
+      at('speed', t0, [[1, c], [3.4, c * 0.9], [9.4, c * 0.9], [12, c]]);
+      lookAway(t0 + 2.3, 1, 'mirror', -1);
+      const beside = { yaw: 0.6, zoom: 1.2 };
+      head(t0, [[4.2, { ...beside, pitch: -0.05 }], [6.1, { ...beside, pitch: -0.11 }], [6.65, { ...beside, pitch: -0.03 }], [7.2, { ...beside, pitch: -0.11 }], [7.75, { ...beside, pitch: -0.03 }], [8.5, { yaw: 0.12, pitch: -0.1, zoom: 1.3 }], [11.6, {}]]);
+      cue('car-pass', t0 + 0.8, { gain: -8 });
+      cue('piano', t0 + 2.6, { length: 9.9 });
+      ride.calm.push([t0 + 2.8, t0 + 11.6]); // our own music would not fit to it
+      return long;
     },
     // funny: a row of ducks crosses. We wait, and use the horn a little. All of them stop and look at us, until we look away
     ducks(t0) {
@@ -1411,7 +1497,8 @@ export function makeRide(plan) {
   ride.safe = !!ride.survived;
   ride.hit = hit;
   ride.endingAt = t;
-  ride.end = hit + (ride.safe ? 2.2 : 6.4);
+  // videos from before the short end have no `tail`: they stay dark for a long time
+  ride.end = hit + (ride.safe ? 2.2 : plan.tail ?? 6.4);
   ride.incident = INCIDENTS[plan.ending] ? plan.ending : null;
   ride.shown = hit; // the pictures end here, then it is black
   if (plan.ending === 'animal' && !ride.safe) {
@@ -1422,6 +1509,9 @@ export function makeRide(plan) {
     ride.end = ride.shown + 0.7;
     add('doe', { side: true, turn: Math.PI / 2, look: from, s: (r) => () => r.downS + 2.9, x: (t) => 1.75 - 0.95 * Math.max(0, t - from - 3.7) ** 1.35, on: [hit + 0.4, ride.end] });
     cue('steps', from + 3.9, { length: 3 });
+  } else if (plan.menu && !ride.safe) {
+    ride.menu = true;
+    ride.shown = ride.end;
   }
 
   for (const name of Object.keys(keys)) keys[name] = keys[name].filter(([q]) => q <= hit + 1);
@@ -1577,7 +1667,9 @@ export function makeRide(plan) {
   if (viaduct) ride.ways.push({ name: 'bridge over a valley', from: viaduct.from, to: viaduct.to });
   if (avenue) ride.ways.push({ name: 'avenue of old trees', from: avenue.from, to: avenue.to });
   /** The push to the side in a bend, in g: + = to the right. */
-  ride.push = (q) => {
+  ride.push = (second) => {
+    // a bike that already rides has no place before second 0, and would seem to be thrown aside there
+    const q = ride.running ? Math.max(0.31, second) : second;
     const s = ride.bikeS(q);
     const h = 0.3;
     if (ride.join !== null && s < ride.join + (ramp ? 12 : 3)) {
@@ -1638,7 +1730,7 @@ export function makeRide(plan) {
   ride.odometer = 14100 + 850 * gauge();
   ride.fuel = 1 + Math.floor(gauge() * (ride.lowFuel < 1e8 ? 2 : 6));
   /** The left hand at the clutch, 0 to 1: when the bike pulls away, at the change of gear that one hears, and when it nearly stops. */
-  ride.clutch = (q) => (q < GO + 3.4 ? Math.max(soft(GO - 0.9, GO - 0.5, q) * (1 - soft(GO - 0.1, GO + 0.7, q)), soft(GO + 2.2, GO + 2.4, q) * (1 - soft(GO + 2.6, GO + 2.9, q))) : 1 - soft(14, 28, ride.speedKmh(q)));
+  ride.clutch = (q) => (q < GO + 3.4 && !ride.running ? Math.max(soft(GO - 0.9, GO - 0.5, q) * (1 - soft(GO - 0.1, GO + 0.7, q)), soft(GO + 2.2, GO + 2.4, q) * (1 - soft(GO + 2.6, GO + 2.9, q))) : 1 - soft(14, 28, ride.speedKmh(q)));
   ride.fall = (q) => (ride.drop && q > ride.drop.from ? 4.9 * (q - ride.drop.from) ** 2 : 0);
 
   // cars on the other carriageway of the wide road
@@ -1712,8 +1804,14 @@ function dirt(ride, steady, cue) {
   };
   const never = layer(0);
   const layers = [{ from: -1, at: never }];
+  const wipe = (from) => {
+    ride.habits.push({ name: 'wipes the visor', hand: 'wipe', from, to: from + WIPE.long });
+    cue('wipe', from + WIPE.from, { length: WIPE.to - WIPE.from });
+    layers.push({ from, at: layer(from + (WIPE.from + WIPE.to) / 2) });
+  };
+  if (ride.wipeAt) wipe(ride.wipeAt); // in the intro
   // the hand comes when one sees badly, on a quiet piece of road: once, sometimes twice
-  const most = chance() < 0.35 ? 3 : 2;
+  const most = (chance() < 0.35 ? 3 : 2) + (ride.wipeAt ? 1 : 0);
   let next = RIDING - 0.6;
   while (layers.length < most) {
     const enough = 0.42 + 0.2 * chance();
@@ -1724,9 +1822,7 @@ function dirt(ride, steady, cue) {
       if (steady(q, q + WIPE.long, 0.15) && [0, 0.75, 1.5, 2.3].every((u) => Math.abs(ride.headYaw(q + u)) < 0.16 && ride.headPitch(q + u) > -0.26 && ride.zoom(q + u) < 1.15 && ride.tuck(q + u) < 0.2)) found = q;
     }
     if (!found) break;
-    ride.habits.push({ name: 'wipes the visor', hand: 'wipe', from: found, to: found + WIPE.long });
-    cue('wipe', found + WIPE.from, { length: WIPE.to - WIPE.from });
-    layers.push({ from: found, at: layer(found + (WIPE.from + WIPE.to) / 2) });
+    wipe(found);
     next = found + 13;
   }
   /** The visor at second q. Each kind: [where the hand never comes, before the last wipe, after it]. front: how far the hand is, 0 left to 1 right. */
@@ -1804,7 +1900,7 @@ export function problemsOf(ride) {
     }
   }
   // on the bridge and in the loop nobody else is on our own line
-  if (ride.join !== null) for (const a of ride.actors) if (!a.line && a.on[0] < ride.busy[0][1] - 8) out.add(`${a.id} is there before we are on the ${ride.ramp ? 'highway' : 'ledge'}`);
+  if (ride.join !== null) for (const a of ride.actors) if (!a.line && !a.intro && a.on[0] < ride.busy[0][1] - 8) out.add(`${a.id} is there before we are on the ${ride.ramp ? 'highway' : 'ledge'}`);
   const warn = Math.max(0, ...Object.values(seen));
   ride.warning = warn;
   if (!ride.safe && ['truck-car', 'wrong-lane', 'side-road'].includes(ride.plan.ending) && (warn < 0.35 || warn > 1.25)) out.add(`the last car is visible for ${warn.toFixed(2)} s`);

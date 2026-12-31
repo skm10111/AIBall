@@ -1,0 +1,11 @@
+{
+  "note": "Chosen by the user on 2026-12-31. Do not change without the user's request. In dB: closer to 0 is louder. room: space that engine and wind leave for the melody (ffmpeg filters), only used when a song plays.",
+  "engine": -1.5,
+  "wind": -30,
+  "music": -29,
+  "room": {
+    "engine": "equalizer=f=800:t=o:w=3:g=-6,volume=2dB",
+    "wind": "equalizer=f=900:t=o:w=3:g=-12,volume=5dB",
+    "music": "highpass=f=90,equalizer=f=180:t=o:w=1.2:g=-3,equalizer=f=1000:t=o:w=2.5:g=3"
+  }
+}

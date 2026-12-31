@@ -139,8 +139,36 @@ export const FUNNY = {
   goat: { name: 'A goat stands on a small truck and eats the cabbages, and the driver knows nothing', chance: 40, from: 'https://www.advnture.com/news/goats-on-a-subaru', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
   runner: { name: 'Somebody jogs beside you at 80 km/h, offers you water, and finds you too slow', chance: 40, roads: ['two'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
   'bus-stop': { name: 'Sheep wait at a bus stop, and you are not the bus', chance: 40, from: 'https://www.smallholder.co.uk/news/23278358.sheep-grazing-free-bream-lydney-look-like-waiting-bus/', roads: ['two'], times: ['day', 'sunset'], weathers: ['clear', 'wind', 'rain', 'snow'] },
+  snowman: { name: 'A snowman in the sun wants a lift, and gets one in the next car', chance: 40, from: 'https://www.bangordailynews.com/2012/01/13/news/snowman-tries-to-hitch-a-ride-on-route-1/', roads: ['two'], at: ['alps', 'coast', 'desert', 'countryside'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
+  rowboat: { name: 'Somebody rows a boat along the road, looks at you, and rows away from you', chance: 40, from: 'https://ashrita.com/?p=177', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind', 'rain'] },
+  piano: { name: 'Somebody plays a grand piano on a small truck, and you nod with the beat', chance: 40, from: 'https://www.audacy.com/jackontheweb/latest/man-plays-piano-in-the-back-of-a-pickup-while-riding-down-75', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind'] },
   ducks: { name: 'A row of ducks crosses, and all of them stare at you', chance: 40, from: 'https://www.bangordailynews.com/2019/08/07/news/watch-as-45-ducks-cross-a-busy-maine-road/', roads: ['two'], times: ['day', 'sunset'], weathers: ['clear', 'wind', 'rain'], notWith: ['animal', 'herd', 'dog'] },
 };
+
+/**
+ * How a video begins. The bike already rides, and the words "Can you guess how it ends?" are a part of the world. The scenes are in intros.js.
+ * None comes back before all the others that fit were shown (`nextIntro` in planner.js).
+ */
+export const INTROS = {
+  'truck-tv': { name: 'A truck opens, and an old television asks', roads: ['two', 'wide'] },
+  billboard: { name: 'The wind tears the cloth from a big board', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: DRY },
+  leaflets: { name: 'A leaflet sticks to your visor', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind', 'rain'] },
+  'hungry-goat': { name: 'A goat eats the sign', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: DRY },
+  jacket: { name: 'The words are on the back of a biker', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: DRY },
+  'old-bus': { name: 'Passengers hold the words in the window of an old bus', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['clear', 'wind', 'rain'] },
+  plane: { name: 'A small plane pulls a banner over the road', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: DRY },
+  scarecrow: { name: 'A scarecrow holds the sign and looks after you', roads: ['two'], times: ['day', 'sunset'], weathers: DRY },
+  'road-lights': { name: 'Orange lamps on a trailer write the words', roads: ['two', 'wide'], times: ['night'] },
+  drones: { name: 'Lights in the sky form the words', roads: ['two', 'wide'], times: ['night'], weathers: DRY },
+  'foggy-visor': { name: 'The words are on your foggy visor, and the hand wipes them away', roads: ['two', 'wide'], weathers: ['rain', 'storm', 'snow'] },
+  'snowy-van': { name: 'The words are in the snow on a van, and its wiper takes them away', roads: ['two', 'wide'], times: ['day', 'sunset'], weathers: ['snow'] },
+  mirror: { name: 'Backwards words on a truck, and the mirror turns them round', roads: ['two', 'wide'], times: ['day', 'sunset'] },
+};
+/** The intros that fit a ride: { place, road, time, weather }. */
+export const introsFor = (q) => Object.keys(INTROS).filter((k) => {
+  const e = INTROS[k];
+  return e.roads.includes(q.road) && (!e.at || e.at.includes(q.place)) && (!e.land || e.land.includes(PLACES[q.place].land)) && (!e.times || e.times.includes(q.time)) && (!e.weathers || e.weathers.includes(q.weather));
+});
 
 // scare marks the incidents. Everything else is an ordinary moment of the ride.
 export const EVENTS = { ...MOMENTS, ...Object.fromEntries(Object.entries(FUNNY).map(([k, v]) => [k, { ...v, funny: true }])), ...Object.fromEntries(Object.entries(NEW).map(([k, v]) => [k, { roads: ['two', 'wide'], ...v, scare: true, like: k }])) };

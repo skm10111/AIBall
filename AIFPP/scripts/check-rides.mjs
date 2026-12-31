@@ -1,7 +1,7 @@
 // Builds many rides without drawing them. Every ending must work in every place that it fits.
 import { AVOIDED, ENDINGS, EVENTS, INCIDENTS, INCIDENT_CHANCE, PAIRS, PLACES, timesOf, weathersOf } from '../src/places.js';
 import { RIDING, makeRide, problemsOf } from '../src/story.js';
-import { makePlan, ENDING_GAP, QUIET } from '../src/planner.js';
+import { makePlan, ENDING_GAP, HITS, MOST, QUIET } from '../src/planner.js';
 
 const bad = {};
 let tried = 0;
@@ -71,5 +71,12 @@ for (const h of history) {
   [calmest, busiest] = [Math.max(calmest, share), Math.min(busiest, share)];
 }
 console.log(`at least ${least.toFixed(1)} s of normal riding before every incident; ${(busiest * 100).toFixed(0)}-${(calmest * 100).toFixed(0)}% of a ride is normal riding`);
-if (twice || least < QUIET.first[0] - 0.5) process.exitCode = 1;
+const hits = history.map((h) => h.hit);
+const near = hits.filter((q, i) => i && Math.abs(q - hits[i - 1]) < 5).length;
+const plain = history.map((h) => h.pauses.reduce((a, b) => a + b, 0));
+const menus = history.filter((h) => h.menu).length;
+const parts = [50, 60, 70, 80, 90].map((q) => `${q}s: ${hits.filter((v) => v >= q && v < q + 10).length}`);
+console.log(`the last accident comes in second ${Math.min(...hits)}-${Math.max(...hits)} (${parts.join(', ')}), ${near} times nearly as in the video before; at most ${Math.max(...history.map((h) => h.events.length))} moments; plain riding ${Math.min(...plain).toFixed(0)}-${Math.max(...plain).toFixed(0)} s; ${menus} of 60 with the menu`);
+if (history.some((h) => h.events.length > MOST) || Math.min(...plain) < QUIET.all || Math.max(...hits) > HITS.road[1] + 12) process.exitCode = 1;
+if (twice || least < QUIET.gap[0] - 0.5) process.exitCode = 1;
 if (Math.min(...gaps) < ENDING_GAP[0] + 1 || alike || pairsSeen < 45) process.exitCode = 1;

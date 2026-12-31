@@ -28,6 +28,8 @@
   .bad { color: #ff9c86; }
   video { width: 100%; aspect-ratio: 9/16; background: #000; border-radius: 10px; display: block; }
   ul { list-style: none; margin: 0; padding: 0; }
+  ol { margin: 0; padding-left: 26px; }
+  ol li { display: list-item; padding: 6px 0; border: 0; }
   li { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
   li:first-child { border-top: 0; }
   li span { color: var(--soft); font-size: 14px; display: block; }
@@ -50,8 +52,9 @@
           <label>Weather <select id="weather"></select></label>
         </div>
         <div class="song">
-          <label>Opening title <select id="opening"><option value="yes">Start with "Can you guess how it ends?"</option><option value="no">Skip the title</option></select></label>
-          <div class="row" style="margin-top:12px"><button class="quiet" id="watch">Watch the title</button></div>
+          <label>Beginning <select id="intro"></select></label>
+          <div class="row" style="margin-top:12px"><button class="quiet" id="watch">Watch the old title</button></div>
+          <label style="margin-top:14px">After the hit <select id="menu"><option value="">By turns</option><option value="yes">Game menu, the arrow clicks Restart</option><option value="no">Short black end</option></select></label>
         </div>
         <div class="song">
           <label>Song <select id="song"></select></label>
@@ -68,6 +71,11 @@
           <button class="quiet" id="stop" hidden>Stop</button>
         </div>
         <div id="status" role="status"></div>
+      </section>
+      <section>
+        <h2>Next in the order</h2>
+        <p class="note" id="plan" style="margin:0 0 6px"></p>
+        <ol id="order"></ol>
       </section>
       <section>
         <h2>Finished videos</h2>
@@ -103,12 +111,33 @@ const fill = (id, list, first) => {
 };
 /** Greys out what does not go together with the other choices. */
 function limits() {
-  const v = Object.fromEntries(['ending', 'place', 'time', 'weather'].map((k) => [k, $(k).value]));
+  const v = Object.fromEntries(['ending', 'place', 'time', 'weather', 'intro'].map((k) => [k, $(k).value]));
   const ok = (c) => state.pairs.some((p) => {
     const [e, q] = p.split('|');
+    const spots = state.introSpots[c.intro];
+    if (spots && !spots.some((s) => {
+      const [a, t, w] = s.split('|');
+      return a === q && (!c.time || c.time === t) && (!c.weather || c.weather === w) && (state.choices[e].times ?? [t]).includes(t) && (state.choices[e].weathers ?? [w]).includes(w);
+    })) return false;
     return (!c.ending || c.ending === e) && (!c.place || c.place === q) && (!c.time || (state.fits[q].times.includes(c.time) && (state.choices[e].times ?? [c.time]).includes(c.time))) && (!c.weather || (state.fits[q].weathers.includes(c.weather) && (state.choices[e].weathers ?? [c.weather]).includes(c.weather)));
   });
   for (const k of Object.keys(v)) for (const o of $(k).options) o.disabled = !!o.value && !ok({ ...v, [k]: o.value });
+}
+/** What "Create video" makes when nothing is chosen. */
+function order() {
+  const { on, next } = state.order;
+  const now = JSON.stringify(state.order);
+  if (order.last === now) return;
+  order.last = now;
+  $('plan').textContent = !on ? 'The order is off, chance decides.' : next.length ? 'When you choose nothing above, "Create video" makes the first one of this list.' : 'The list is empty. The next video fills it again.';
+  $('order').replaceChildren(...(on ? next : []).map((q) => {
+    const li = document.createElement('li');
+    li.textContent = state.intros[q.intro] ?? 'Beginning: next in turn';
+    const small = document.createElement('span');
+    small.textContent = [state.kinds[q.kind], state.places[q.place], state.times[q.time], state.weathers[q.weather]].filter(Boolean).join(', ');
+    li.append(small);
+    return li;
+  }));
 }
 const nice = (f) => f.replace(/\.\w+$/, '').replace(/^\d+-/, '').replace(/-/g, ' ');
 const duration = (s) => (s > 90 ? `about ${Math.round(s / 60)} minutes` : `about ${Math.max(5, Math.round(s / 5) * 5)} seconds`);
@@ -121,6 +150,7 @@ function draw(first) {
   if (first) {
     const any = [['', 'Surprise me']];
     for (const [id, list] of [['ending', Object.fromEntries(Object.keys(state.choices).map((k) => [k, state.endings[k]]))], ['place', state.places], ['time', state.times], ['weather', state.weathers]]) fill(id, Object.entries(list), any);
+    fill('intro', [...Object.entries(state.intros), ['title', 'The old opening title'], ['none', 'No words']], [['', 'Next in turn']]);
   }
   if (first) {
     fill('power', Object.entries(state.powers).map(([k, v]) => [k, v + (k === state.computer.advice ? ' (best for this computer)' : '')]), []);
@@ -134,6 +164,7 @@ function draw(first) {
   if (fill.songs !== key) fill('song', state.songs.map((s) => [s, nice(s)]), [['', 'Surprise me'], ['none', 'No music']]);
   fill.songs = key;
   limits();
+  order();
   const j = state.job;
   busy = !!j?.running;
   $('create').disabled = busy || state.computer.problems.length > 0;
@@ -166,7 +197,7 @@ function draw(first) {
       const text = document.createElement('div');
       text.textContent = state.endings[h.ending] ?? h.ending;
       const small = document.createElement('span');
-      small.textContent = [state.places[h.place], state.times[h.time], state.weathers[h.weather], h.song ? nice(h.song) : 'No music', ...(h.outcome === 'avoid' ? ['Rider gets through'] : []), ...(h.title ? ['With title'] : []), `${h.seconds} s`, new Date(h.date).toLocaleString()].join(', ');
+      small.textContent = [state.places[h.place], state.times[h.time], state.weathers[h.weather], h.song ? nice(h.song) : 'No music', ...(h.outcome === 'avoid' ? ['Rider gets through'] : []), ...(h.menu ? ['Game menu'] : []), ...(h.title ? ['With title'] : state.intros[h.intro] ? [`Beginning: ${state.intros[h.intro]}`] : []), `${h.seconds} s`, new Date(h.date).toLocaleString()].join(', ');
       text.append(small);
       const tools = document.createElement('div');
       tools.className = 'tools';
@@ -212,10 +243,8 @@ async function load(first) {
     say(e instanceof TypeError ? 'The program is not running. Start it again with "npm start".' : e.message, true);
   }
 }
-for (const id of ['ending', 'place', 'time', 'weather']) $(id).onchange = limits;
+for (const id of ['ending', 'place', 'time', 'weather', 'intro']) $(id).onchange = limits;
 $('power').onchange = () => { try { localStorage.power = $('power').value; } catch {} };
-try { if (localStorage.opening === 'no') $('opening').value = 'no'; } catch {}
-$('opening').onchange = () => { try { localStorage.opening = $('opening').value; } catch {} };
 $('watch').onclick = () => {
   $('player').src = '/title.mp4';
   $('title').textContent = 'Opening title';
@@ -230,7 +259,7 @@ $('song').onchange = () => {
 $('create').onclick = async () => {
   $('create').disabled = true;
   try {
-    await post('/api/create', JSON.stringify(Object.fromEntries(['ending', 'place', 'time', 'weather', 'song', 'power'].map((k) => [k, $(k).value]).concat([['title', $('opening').value]]))));
+    await post('/api/create', JSON.stringify(Object.fromEntries(['ending', 'place', 'time', 'weather', 'song', 'power', 'menu'].map((k) => [k, $(k).value]).concat([$('intro').value === 'title' ? ['title', 'yes'] : ['intro', $('intro').value]]))));
     await load();
   } catch (e) {
     say(e.message, true);
@@ -239,9 +268,9 @@ $('create').onclick = async () => {
 };
 /** The same ride with the newest version of the program. */
 async function again(h, name) {
-  if (!confirm(`Make this video again with the newest version?\n\n${name}\n\nThe ride and song stay the same. "Opening title" and "Computer load" are used as chosen above. The new video replaces the old one when it is finished.`)) return;
+  if (!confirm(`Make this video again with the newest version?\n\n${name}\n\nThe ride, its beginning and the song stay the same. "Computer load" is used as chosen above. The new video replaces the old one when it is finished.`)) return;
   try {
-    await post('/api/create', JSON.stringify({ again: h.id, power: $('power').value, title: $('opening').value }));
+    await post('/api/create', JSON.stringify({ again: h.id, power: $('power').value }));
     await load();
     $('status').scrollIntoView({ block: 'center' });
   } catch (e) {

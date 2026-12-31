@@ -8,7 +8,9 @@ import { buildBike } from './bike.js';
 import { GRADE, makeGrade } from './grade.js';
 import { NOISE, V, reseed, smooth } from './kit.js';
 import { makeLook } from './look.js';
+import { makeMenu } from './menu.js';
 import { buildParticles } from './particles.js';
+import { fingerWords, visorPaper } from './intro-models.js';
 import { FPS, GO, HALF, LENGTH, WIPE, curve, makeRide, turnOf } from './story.js';
 import { AREA } from './shadows.js';
 import { loadScans } from './surface.js';
@@ -47,6 +49,8 @@ const particles = buildParticles(scene, ride, look);
 const mood = makeGrade(ride);
 const bike = buildBike(env, { free: ride.habits.some((h) => h.hand), palm: ride.habits.some((h) => h.hand === 'wipe'), rain: ride.rains });
 bike.sun.color.set(look.light);
+const paper = ride.paper && visorPaper(bike.scene);
+const scribble = ride.foggy && fingerWords();
 const vehicles = ride.actors.map((spec) => {
   const group = buildVehicle(spec);
   group.rotation.order = 'YXZ';
@@ -106,7 +110,7 @@ function pose(t) {
   const tuck = T.tuck(t) * (1 - down);
   const climb = climbOf(undefined, s) + up;
   const brake = (T.speedKmh(t + 0.1) - T.speedKmh(t - 0.1)) / 3.6 / 0.2; // m/s²
-  const running = smooth(0.15, 0.4, t);
+  const running = T.running ? 1 : smooth(0.15, 0.4, t);
   const buzz = running * (0.35 + v / 40) * (T.fade && t > T.fade[0] ? 0.8 : 1);
   const fall = T.fall(t);
   const air = T.drop ? smooth(T.drop.from, T.drop.from + 0.25, t) : 0;
@@ -189,7 +193,7 @@ blur.uniforms.depth.value = worldTarget.depthTexture;
 blur.uniforms.bike.value = bikeTarget.texture;
 const grade = new ShaderPass({
   uniforms: { tDiffuse: { value: null }, frame: { value: 0 }, fade: { value: 1 }, glare: { value: 0 }, glareAt: { value: new THREE.Vector2(0.6, 0.7) }, glareColor: { value: V(1, 0.93, 0.78) }, lids: { value: 1 }, danger: { value: 0 }, dark: { value: V(...mood.dark) }, bright: { value: V(...mood.bright) }, warm: { value: mood.warm }, colour: { value: mood.colour }, contrast: { value: mood.contrast }, lift: { value: mood.lift },
-    water: { value: V(0, 0, 0) }, dust: { value: V(0, 0, 0) }, dustColor: { value: V(1, 1, 1) }, front: { value: 0 }, smear: { value: 0 }, snowy: { value: 0 }, near: { value: 1 }, time: { value: 0 } },
+    water: { value: V(0, 0, 0) }, dust: { value: V(0, 0, 0) }, dustColor: { value: V(1, 1, 1) }, front: { value: 0 }, smear: { value: 0 }, snowy: { value: 0 }, near: { value: 1 }, time: { value: 0 }, fog: { value: 0 }, fogLight: { value: 0.8 }, swept: { value: 0 }, scribble: { value: null } },
   vertexShader: FLIP,
   fragmentShader: `varying vec2 u;uniform sampler2D tDiffuse;uniform float frame,fade,lids,glare;uniform vec2 glareAt;uniform vec3 glareColor;${NOISE}${GRADE}${VISOR}void main(){vec3 r=visor(tDiffuse,u);
   if(lids<1.){ // half open eyes see a soft picture
@@ -270,6 +274,7 @@ function draw(t) {
   const lampOn = T.lampAt(t);
   beam.intensity = (dead > 0.5 ? 44 : 78 * Math.max(headlight, deep * 0.25, 0.35 * veiled)) * lampOn;
   if (lying(t)) beam.intensity *= 0.11; // the lamp of the fallen bike is close to the deer
+  if (T.dimmed) beam.intensity *= 1 - 0.92 * T.dimmed(t); // the words are right in front of us, and must not glare
   cave.eye.value.copy(beam.position);
   cave.aim.value.copy(ahead);
   if (water) water.time.value = t;
@@ -333,7 +338,7 @@ function draw(t) {
   group.rotation.x = p.dive * 0.8;
   const shake = p.buzz * 0.0012;
   group.position.set(shake * wobble(t * 2.1, 2), shake * wobble(t * 2.7, 7) + 0.2 * p.tuck, -0.1 + 0.2 * p.tuck);
-  const kick = Math.exp(-Math.max(0, t - 0.2) * 6) * (t > 0.2 ? 1 : 0);
+  const kick = Math.exp(-Math.max(0, t - 0.2) * 6) * (t > 0.2 && !T.running ? 1 : 0); // the engine starts
   group.position.y += kick * 0.006 * Math.sin(t * 60) - 1.3 * (p.over ?? 0);
   // the hands: brakes when the bike slows down hard, bars with every move to the side
   const slowing = -(T.speedKmh(t + 0.12) - T.speedKmh(t - 0.04)) / 3.6 / 0.16;
@@ -342,7 +347,7 @@ function draw(t) {
   const swerve = p.v > 3 && !T.flying(t) && !(T.drop && t > T.drop.from - 0.4) ? Math.max(-0.2, Math.min(0.2, -drift * 0.026)) : 0;
   const pull = (T.speedKmh(t + 0.25) - T.speedKmh(t - 0.15)) / 3.6 / 0.4; // m/s², the hand is a little ahead of the bike
   const brake = Math.max(panic, smooth(2, 7, slowing));
-  const twist = (0.05 * Math.max(-1, Math.min(3.5, pull)) + 0.02 * wobble(t * 0.13, 4)) * smooth(0.2, GO, t) * (1 - brake);
+  const twist = (0.05 * Math.max(-1, Math.min(3.5, pull)) + 0.02 * wobble(t * 0.13, 4)) * (T.running ? 1 : smooth(0.2, GO, t)) * (1 - brake);
   // the left hand leaves the bar
   const h = T.habits.find((q) => q.hand && t > q.from && t < q.to);
   const free = {};
@@ -367,6 +372,7 @@ function draw(t) {
   // rain on the bike
   bike.soak(T.wet(t), Math.max(0, p.s) * 0.006 + t * 0.03);
   bike.handle({ turn: swerve + panic * (0.2 + 0.035 * wobble(t * 1.7, 4)), brake, clutch: Math.max(panic, T.clutch(t)), twist, shake: panic * wobble(t * 2.4, 6), ...free });
+  paper?.(t, T.paper, T.visor(t).front, rider);
   needle.rotation.y = -bike.angleOf(T.speedKmh(t) + p.buzz * 0.5 * wobble(t, 11));
   const blink = T.blinks.some(([a, b]) => t > a && t < b) && t % 0.7 < 0.38;
   lights[0].emissiveIntensity = blink ? 3.2 : 0.05;
@@ -377,7 +383,7 @@ function draw(t) {
   bike.display.visible = !low;
   bike.count(T.odometer + Math.max(0, p.s) / 1000, T.fuel);
   // the meter has its own light in the dark
-  const dusk = Math.max(look.night ? 1 : 0, deep * 0.6) * (1 - dead * 0.5) * smooth(0.3, 0.8, t);
+  const dusk = Math.max(look.night ? 1 : 0, deep * 0.6) * (1 - dead * 0.5) * (T.running ? 1 : smooth(0.3, 0.8, t));
   for (const l of bike.dash) {
     l.visible = dusk > 0;
     l.intensity = 0.02 * dusk;
@@ -451,6 +457,13 @@ function draw(t) {
   grade.uniforms.smear.value = visor.smear;
   grade.uniforms.snowy.value = plan.weather === 'snow' ? 0.75 : 0;
   grade.uniforms.time.value = t;
+  if (scribble) {
+    // where the hand never comes, the warm air of the ride dries it
+    grade.uniforms.scribble.value = scribble;
+    grade.uniforms.fog.value = lying(t) ? 0 : 1 - smooth(T.foggy.wipe + 1, T.foggy.wipe + 3, t);
+    grade.uniforms.swept.value = t > T.foggy.wipe ? 1 : 0;
+    grade.uniforms.fogLight.value = look.night ? 0.5 : 0.8;
+  }
   if (T.glareFrom) {
     // where the sun or the headlights are in the picture
     const car = T.glareFrom === 'car' && vehicles.find((v) => v.spec.bright && v.spec.dir < 0 && t < v.spec.on[1] && v.spec.s(t) > p.s);
@@ -461,13 +474,15 @@ function draw(t) {
     grade.uniforms.glareColor.value.set(...(T.glareFrom === 'car' ? [0.95, 0.97, 1] : [1, 0.9, 0.7]));
   }
   grade.uniforms.lids.value = lying(t) ? eyes(t) * 0.99 : 1;
-  grade.uniforms.fade.value = smooth(0, 0.3, t) * (T.fade ? 1 - smooth(...T.fade, t) : 1);
+  grade.uniforms.fade.value = (T.running ? 1 : smooth(0, 0.3, t)) * (T.fade ? 1 - smooth(...T.fade, t) : 1);
   composer.render();
   clock('blur, glow, colour, visor');
 }
+const menu = T.menu && makeMenu();
 window.picture = async (t, quality = 0.95) => {
-  draw(t);
-  const picture = await new Promise((done) => renderer.domElement.toBlob(done, 'image/jpeg', quality));
+  const after = menu && t > T.HIT - 0.5 / T.FPS; // from the hit on there is only the menu
+  if (!after) draw(t);
+  const picture = await new Promise((done) => (after ? menu(t - T.HIT) : renderer.domElement).toBlob(done, 'image/jpeg', quality));
   clock('packing as JPEG');
   return picture;
 };

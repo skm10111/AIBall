@@ -1,0 +1,89 @@
+{
+  "note": "Audience numbers from the user, for comparing improvements. stayed, skipped, shared: percent. null: not known. Add a new entry to numbers for later readings; never overwrite old ones, never guess.",
+  "videos": [
+    {
+      "id": "ride-2026-12-26-09-52-28",
+      "opening": "none, starts with the ride",
+      "seconds": 55,
+      "place": "snow-mountain",
+      "time": "day",
+      "weather": "wind",
+      "ending": "brake",
+      "events": [
+        "overtaken",
+        "big-truck",
+        "truck-gap",
+        "speed-bike",
+        "speed-check"
+      ],
+      "song": "08-country-circuit.mp3",
+      "numbers": [
+        {
+          "noted": "2026-12-31",
+          "youtube": {
+            "views": 937,
+            "stayed": 40,
+            "likes": 3
+          },
+          "instagram": null
+        }
+      ]
+    },
+    {
+      "id": "ride-2026-12-27-16-43-39",
+      "opening": "title, 3.8 s",
+      "seconds": 55,
+      "place": "coast",
+      "time": "sunset",
+      "weather": "clear",
+      "ending": "truck-car",
+      "events": [
+        "oncoming",
+        "truck-drift",
+        "racers"
+      ],
+      "song": "03-cliff-road-chill.mp3",
+      "numbers": [
+        {
+          "noted": "2026-12-31",
+          "youtube": {
+            "views": 328,
+            "stayed": 36,
+            "likes": 4
+          },
+          "instagram": null
+        }
+      ]
+    },
+    {
+      "id": "ride-2026-12-30-11-35-57",
+      "opening": "title, 3.8 s",
+      "seconds": 101,
+      "place": "midnight-highway",
+      "time": "night",
+      "weather": "rain",
+      "ending": "barrier",
+      "events": [
+        "interchange",
+        "bumpy",
+        "headlight"
+      ],
+      "song": "11-go-to-the-picnic.mp3",
+      "numbers": [
+        {
+          "noted": "2026-12-31",
+          "youtube": {
+            "views": 44,
+            "stayed": 26,
+            "likes": null
+          },
+          "instagram": {
+            "views": 48,
+            "skipped": 70,
+            "shared": 2.5
+          }
+        }
+      ]
+    }
+  ]
+}

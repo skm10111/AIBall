@@ -4,11 +4,12 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { V, canvas, glow, mat, mesh, smooth } from './kit.js';
 import { box, capsule, smax, smin, solid } from './shapes.js';
 import { cowHead, fur } from './things.js';
+import { eatenSign, fieldSign } from './intro-models.js';
 import { cached, chrome, dark, glass, shadowUnder, wheel } from './traffic.js';
 
 const UP = V(0, 1, 0);
 /** A round limb or tube that can get new ends in every picture. */
-function link(parent, ra, rb, material) {
+export function link(parent, ra, rb, material) {
   const tube = mesh(parent, new THREE.CylinderGeometry(rb, ra, 1, 14), material);
   const ends = [ra, rb].map((r) => mesh(parent, new THREE.SphereGeometry(r, 14, 10), material));
   return (a, b) => {
@@ -21,7 +22,7 @@ function link(parent, ra, rb, material) {
   };
 }
 /** Where the knee or elbow is between a and b; l1 and l2 are the lengths, `way` is where it points. */
-function joint(a, b, l1, l2, way) {
+export function joint(a, b, l1, l2, way) {
   const d = b.clone().sub(a);
   const long = Math.min(d.length(), l1 + l2 - 0.001);
   d.normalize();
@@ -173,7 +174,7 @@ export function cyclist(spec) {
 }
 
 /** A head with ears, eyes and a moustache, for somebody who sits. */
-function face(parent, skin, moustache) {
+export function face(parent, skin, moustache) {
   const head = new THREE.Group();
   parent.add(head);
   const black = mat(0x161514, 0.75);
@@ -188,7 +189,7 @@ function face(parent, skin, moustache) {
   return head;
 }
 
-/** A small open car. Somebody drives, and behind sits a cow, as if that were normal. look(t): 0 = it looks at the road, 1 = at us, who are to the right of it */
+/** A small open car. Somebody drives, and behind sits a cow, as if that were normal (or, with `snowman`, a snowman in front). look(t): 0 = it looks at the road, 1 = at us, who are to the right of it */
 export function cowcar(spec) {
   const g = new THREE.Group();
   const paint = mat([0x9cc4b2, 0xd9c79a, 0xa8463a][spec.wear % 3], 0.35, 0.1, { clearcoat: 0.8, vertexColors: true });
@@ -250,8 +251,22 @@ export function cowcar(spec) {
   const { head, nose } = cowHead(coat);
   head.position.set(0, 1.76, 0.45);
   cow.add(head);
+  // or a snowman, who got a lift and waves
+  const guest = spec.snowman && new THREE.Group();
+  const snow = guest && snowFigure(guest, 1, true);
+  if (guest) {
+    cow.visible = false;
+    guest.position.set(0.31, 0.5, 0.06);
+    guest.scale.setScalar(0.92);
+    g.add(guest);
+  }
   g.userData.act = (t) => {
     const k = spec.look(t);
+    if (snow) {
+      snow.head.rotation.set(0.08 * k * Math.sin(t * 7), -1.7 * k, 0);
+      snow.thumb(V(0.62 - 0.1 * k, 0.95 + 0.5 * k + 0.05 * Math.sin(t * 10) * k, -0.1), -0.45 * k * Math.sin(t * 10));
+      snow.other(V(-0.4, 0.85, -0.3), 0);
+    }
     head.rotation.set(0.05 * Math.sin(t * 1.3), -2.5 * k + 0.12 * Math.sin(t * 0.8) * (1 - k), 0.05 * Math.sin(t * 5.4));
     // it chews
     nose.position.set(0.028 * Math.sin(t * 5.4), -0.17 - 0.014 * Math.abs(Math.cos(t * 5.4)), -0.39);
@@ -401,7 +416,7 @@ export function ducks(spec) {
 }
 
 /** Always the same number for the same i, 0 to 1. */
-const dice = (i) => {
+export const dice = (i) => {
   const q = Math.sin(i * 127.1 + 11.7) * 43758.5453;
   return q - Math.floor(q);
 };
@@ -678,6 +693,7 @@ export function scarecrow(spec) {
     return w;
   });
   const near = spec.arm;
+  if (spec.sign) fieldSign(g);
   g.userData.act = (t) => {
     const k = smooth(0, 1, spec.wave(t));
     const e = spec.eye(t);
@@ -824,10 +840,9 @@ export function haytrike(spec) {
   return g;
 }
 
-/** A small truck brings cabbages to the market. A goat stands on the cab and eats them. look(t): 1 = it looks up at us, who are behind. wave(t): 1 = the driver greets out of the window */
-export function goattruck(spec) {
-  const g = new THREE.Group();
-  const paint = mat([0x7fa3a8, 0xb8503a, 0xd2c08a][spec.wear % 3], 0.4, 0.1, { clearcoat: 0.6, vertexColors: true });
+/** The small truck of the goat and of the piano, with its driver. longer: metres more at the back, and then without side boards. Returns what the driver does: (t, w), w = 1: greets out of the window */
+function smallTruck(g, wear, paints, longer = 0) {
+  const paint = mat(paints[wear % 3], 0.4, 0.1, { clearcoat: 0.6, vertexColors: true });
   const wood = mat(0x7a5a38, 0.9);
   mesh(g, cached('goattruck', () => solid((p) => {
     const q = [Math.abs(p[0]), p[1], p[2]];
@@ -842,17 +857,48 @@ export function goattruck(spec) {
   }, [-1.02, 0.3, -2.3], [1.02, 1.9, 0.3], 0.03, { ao: 0.12 })), paint);
   for (const s of [-1, 1]) {
     wheel(g, 0.34, 0.2, s * 0.72, 0.34, -1.5);
-    wheel(g, 0.34, 0.2, s * 0.72, 0.34, 1.35);
+    wheel(g, 0.34, 0.2, s * 0.72, 0.34, 1.35 + longer * 0.6);
     mesh(g, new THREE.SphereGeometry(0.11, 20, 14), glow(0xfff2d8, 2), s * 0.5, 0.86, -2.12).scale.z = 0.5;
     mesh(g, new THREE.TorusGeometry(0.11, 0.016, 8, 24), chrome(), s * 0.5, 0.86, -2.14);
-    mesh(g, new RoundedBoxGeometry(0.13, 0.1, 0.04, 3, 0.015), glow(0xff1c08, 1.2), s * 0.68, 0.6, 2.2).name = 'brake';
+    mesh(g, new RoundedBoxGeometry(0.13, 0.1, 0.04, 3, 0.015), glow(0xff1c08, 1.2), s * 0.68, 0.6, 2.2 + longer).name = 'brake';
+    if (longer) continue; // an open platform
     for (const y of [0.86, 1.05, 1.24]) mesh(g, new RoundedBoxGeometry(0.04, 0.15, 2, 2, 0.012), wood, s * 0.86, y, 1.18);
     for (const z of [0.25, 1.18, 2.1]) mesh(g, new RoundedBoxGeometry(0.05, 0.62, 0.07, 2, 0.012), wood, s * 0.9, 1.03, z);
   }
-  mesh(g, new RoundedBoxGeometry(1.76, 0.1, 2.04, 3, 0.02), wood, 0, 0.75, 1.18);
-  for (const y of [0.86, 1.05]) mesh(g, new RoundedBoxGeometry(1.74, 0.15, 0.04, 2, 0.012), wood, 0, y, 2.18);
-  mesh(g, new RoundedBoxGeometry(0.7, 0.13, 3.7, 3, 0.03), dark(), 0, 0.5, 0.1);
-  for (const [z, w] of [[-2.2, 1.5], [2.22, 1.4]]) mesh(g, new RoundedBoxGeometry(w, 0.09, 0.08, 3, 0.035), chrome(), 0, 0.48, z);
+  mesh(g, new RoundedBoxGeometry(1.76, 0.1, 2.04 + longer, 3, 0.02), wood, 0, 0.75, 1.18 + longer / 2);
+  if (!longer) for (const y of [0.86, 1.05]) mesh(g, new RoundedBoxGeometry(1.74, 0.15, 0.04, 2, 0.012), wood, 0, y, 2.18);
+  mesh(g, new RoundedBoxGeometry(0.7, 0.13, 3.7 + longer, 3, 0.03), dark(), 0, 0.5, 0.1 + longer / 2);
+  for (const [z, w] of [[-2.2, 1.5], [2.22 + longer, 1.4]]) mesh(g, new RoundedBoxGeometry(w, 0.09, 0.08, 3, 0.035), chrome(), 0, 0.48, z);
+  // --- the driver
+  const [shirt, skin] = [mat([0xd9d2bf, 0x4d6a86, 0x6a7a3c][wear % 3], 0.9), mat(0x9a6a4a, 0.75)];
+  const seat = V(-0.34, 1.22, -0.36);
+  link(g, 0.15, 0.15, shirt)(V(-0.34, 0.8, -0.34), seat);
+  link(g, 0.072, 0.072, shirt)(seat.clone().add(V(-0.14, 0.03, 0)), seat.clone().add(V(0.14, 0.03, 0)));
+  const driver = face(g, skin, 0xbdb6a8);
+  driver.scale.setScalar(0.92);
+  driver.position.copy(seat).add(V(0, 0.08, -0.02));
+  mesh(driver, new THREE.SphereGeometry(0.122, 24, 12, 0, Math.PI * 2, 0, 1.5), mat(0x5b5548, 0.95), 0, 0.2, 0.01).scale.set(1, 0.6, 1.1);
+  mesh(g, new THREE.TorusGeometry(0.17, 0.014, 8, 26), dark(), -0.34, 1.12, -0.74).rotation.x = -0.5;
+  const upper = [-1, 1].map(() => link(g, 0.055, 0.045, shirt));
+  const lower = [-1, 1].map(() => link(g, 0.042, 0.034, skin));
+  const hands = [-1, 1].map(() => mesh(g, new THREE.SphereGeometry(0.046, 14, 12), skin));
+  return (t, w) => {
+    driver.rotation.y = 1.25 * w + 0.06 * Math.sin(t * 0.8);
+    [-1, 1].forEach((s, i) => {
+      const shoulder = seat.clone().add(V(s * 0.165, 0.01, 0));
+      const hand = V(-0.34 + s * 0.15, 1.17, -0.72).lerp(V(-1.1 - 0.05 * Math.cos(t * 9), 1.44 + 0.03 * Math.cos(t * 9), -0.5 + 0.12 * Math.sin(t * 9)), s < 0 ? w : 0);
+      const elbow = joint(shoulder, hand, 0.31, 0.3, V(s * 0.7, -0.9, 0.1));
+      upper[i](shoulder, elbow);
+      lower[i](elbow, hand);
+      hands[i].position.copy(hand);
+    });
+  };
+}
+
+/** A small truck brings cabbages to the market. A goat stands on the cab and eats them. look(t): 1 = it looks up at us, who are behind. wave(t): 1 = the driver greets out of the window */
+export function goattruck(spec) {
+  const g = new THREE.Group();
+  const drive = smallTruck(g, spec.wear, [0x7fa3a8, 0xb8503a, 0xd2c08a]);
   // the cabbages
   const heads = new THREE.InstancedMesh(cached('cabbage', () => solid((p) => {
     const a = Math.atan2(p[2], p[0]);
@@ -874,23 +920,13 @@ export function goattruck(spec) {
   }
   heads.castShadow = heads.receiveShadow = true;
   g.add(heads);
-  // --- the driver
-  const [shirt, skin] = [mat([0xd9d2bf, 0x4d6a86, 0x6a7a3c][spec.wear % 3], 0.9), mat(0x9a6a4a, 0.75)];
-  const seat = V(-0.34, 1.22, -0.36);
-  link(g, 0.15, 0.15, shirt)(V(-0.34, 0.8, -0.34), seat);
-  link(g, 0.072, 0.072, shirt)(seat.clone().add(V(-0.14, 0.03, 0)), seat.clone().add(V(0.14, 0.03, 0)));
-  const driver = face(g, skin, 0xbdb6a8);
-  driver.scale.setScalar(0.92);
-  driver.position.copy(seat).add(V(0, 0.08, -0.02));
-  mesh(driver, new THREE.SphereGeometry(0.122, 24, 12, 0, Math.PI * 2, 0, 1.5), mat(0x5b5548, 0.95), 0, 0.2, 0.01).scale.set(1, 0.6, 1.1);
-  mesh(g, new THREE.TorusGeometry(0.17, 0.014, 8, 26), dark(), -0.34, 1.12, -0.74).rotation.x = -0.5;
-  const upper = [-1, 1].map(() => link(g, 0.055, 0.045, shirt));
-  const lower = [-1, 1].map(() => link(g, 0.042, 0.034, skin));
-  const hands = [-1, 1].map(() => mesh(g, new THREE.SphereGeometry(0.046, 14, 12), skin));
   // --- the goat looks to the back, where the food is
   const goat = new THREE.Group();
-  goat.position.set(0.1, 1.77, -0.24);
-  goat.rotation.y = Math.PI - 0.18;
+  // in the intro it stands behind its sign
+  if (spec.sign) goat.position.set(0.02, 1.36, 1.42);
+  else goat.position.set(0.1, 1.77, -0.24);
+  goat.rotation.y = Math.PI - (spec.sign ? 0 : 0.18);
+  const nibble = spec.sign && eatenSign(g, spec);
   goat.scale.setScalar(1.12);
   g.add(goat);
   const coat = fur([0xe8e2d4, 0xc08a58, 0xd8cbb2][spec.wear % 3], [0, 0, 5.1][spec.wear % 3]);
@@ -953,17 +989,9 @@ export function goattruck(spec) {
     // the wind comes from behind it
     ears.forEach((ear, i) => ear.rotation.set(0, (i ? 1 : -1) * (0.55 + 0.12 * Math.sin(t * 19 + i)), (i ? 1 : -1) * (0.05 + 0.2 * Math.sin(t * 16 + i * 2))));
     goat.rotation.z = 0.02 * Math.sin(t * 1.9);
-    const w = smooth(0, 1, spec.wave(t));
-    driver.rotation.y = 1.25 * w + 0.06 * Math.sin(t * 0.8);
-    [-1, 1].forEach((s, i) => {
-      const shoulder = seat.clone().add(V(s * 0.165, 0.01, 0));
-      const hand = V(-0.34 + s * 0.15, 1.17, -0.72).lerp(V(-1.1 - 0.05 * Math.cos(t * 9), 1.44 + 0.03 * Math.cos(t * 9), -0.5 + 0.12 * Math.sin(t * 9)), s < 0 ? w : 0);
-      const elbow = joint(shoulder, hand, 0.31, 0.3, V(s * 0.7, -0.9, 0.1));
-      upper[i](shoulder, elbow);
-      lower[i](elbow, hand);
-      hands[i].position.copy(hand);
-    });
+    drive(t, smooth(0, 1, spec.wave(t)));
     leaves(t);
+    nibble?.(t);
   };
   shadowUnder(g, 1.7, 2.2, -2.2);
   return g;
@@ -1177,5 +1205,324 @@ export function busstop(spec) {
       if (!i) legs[road > 0 ? 0 : 1].rotation.x = (1.45 + 0.12 * Math.sin(t * 7)) * k * (1 - low);
     });
   };
+  return g;
+}
+
+/** Snow with sunglasses and a straw hat, on its way to melt. arm: the side of its thumb, 1 = its right. sits: it is a passenger and has no lowest ball. Returns head, thumb hand and the other arm */
+function snowFigure(g, arm, sits) {
+  const light = { emissive: 0xdfeaf4, emissiveIntensity: 0.13 }; // light goes through snow
+  const snow = mat(0xf4f7fa, 0.82, 0, { vertexColors: true, ...light });
+  const twig = mat(0x4a3524, 0.95);
+  const black = mat(0x0c0c0d, 0.12, 0, { clearcoat: 1 });
+  mesh(g, cached(sits ? 'snowman-sits' : 'snowman', () => solid((p) => {
+    // warm days: the lowest ball has begun to run
+    let d = Math.hypot(p[0], p[1] - 0.92, p[2]) - 0.31;
+    d = smin(d, sits ? Math.hypot(p[0], p[1] - 0.6, p[2]) - 0.3 : Math.max(Math.hypot(p[0], (p[1] - 0.36) * 1.05, p[2]) - 0.44, -p[1]), 0.05);
+    if (!sits) d = smin(d, Math.max(Math.hypot(p[0] * 0.8, p[1] * 4, p[2] * 0.9) - 0.5, -p[1]), 0.1);
+    return d + 0.008 * Math.sin(p[0] * 21 + 2 * Math.sin(p[1] * 9)) * Math.sin(p[1] * 17) * Math.sin(p[2] * 19);
+  }, [-0.7, -0.02, -0.65], [0.7, 1.26, 0.65], 0.03, { ao: 0.12 })), snow);
+  for (const y of [0.82, 0.96, 1.09]) mesh(g, new THREE.SphereGeometry(0.027, 12, 10), black, 0, y, -Math.sqrt(0.31 ** 2 - (y - 0.92) ** 2) - 0.005);
+  const head = new THREE.Group();
+  head.position.set(0, 1.2, 0);
+  g.add(head);
+  mesh(head, new THREE.SphereGeometry(0.215, 32, 24), mat(0xf4f7fa, 0.82, 0, light), 0, 0.15, 0).scale.y = 0.96;
+  mesh(head, new THREE.ConeGeometry(0.036, 0.27, 14).rotateX(-Math.PI / 2), mat(0xe0701c, 0.7), 0, 0.14, -0.32);
+  for (const s of [-1, 1]) {
+    mesh(head, new RoundedBoxGeometry(0.15, 0.1, 0.03, 4, 0.014), black, s * 0.09, 0.215, -0.2).rotation.y = -s * 0.32;
+    link(head, 0.008, 0.008, black)(V(s * 0.155, 0.24, -0.17), V(s * 0.215, 0.24, 0.02));
+  }
+  link(head, 0.01, 0.01, black)(V(-0.03, 0.235, -0.22), V(0.03, 0.235, -0.22));
+  for (let i = -2; i <= 2; i++) mesh(head, new THREE.SphereGeometry(0.015, 10, 8), black, i * 0.04, 0.045 + 0.007 * i * i, -Math.sqrt(0.205 ** 2 - (i * 0.04) ** 2 - 0.0095));
+  const straw = mat(0xd9bd74, 0.95);
+  mesh(head, new THREE.CylinderGeometry(0.31, 0.335, 0.018, 34), straw, 0, 0.31, 0).rotation.x = 0.06;
+  mesh(head, new THREE.CylinderGeometry(0.135, 0.17, 0.14, 28), straw, 0, 0.38, 0.004);
+  mesh(head, new THREE.CylinderGeometry(0.164, 0.172, 0.045, 28), mat(0xc23a2c, 0.9), 0, 0.342, 0.004);
+  // arms of twigs, with mittens
+  const wool = mat(0xc23a2c, 0.98);
+  const arms = [-1, 1].map((s) => {
+    const hand = new THREE.Group();
+    hand.scale.setScalar(1.45);
+    g.add(hand);
+    mesh(hand, new THREE.SphereGeometry(0.08, 18, 14), wool, 0, 0.02, 0).scale.set(0.9, 0.95, 0.75);
+    mesh(hand, new THREE.CylinderGeometry(0.052, 0.056, 0.05, 16), mat(0xf0ece0, 0.98), 0, -0.07, 0);
+    if (s === arm) mesh(hand, new THREE.CapsuleGeometry(0.03, 0.1, 6, 12), wool, 0, 0.13, 0);
+    const wood = link(g, 0.026, 0.02, twig);
+    return (to, tilt = 0) => {
+      wood(V(s * 0.24, 1, 0), to);
+      hand.position.copy(to);
+      hand.rotation.z = tilt;
+    };
+  });
+  return { head, thumb: arms[arm > 0 ? 1 : 0], other: arms[arm > 0 ? 0 : 1], arm };
+}
+
+/** A snowman with a suitcase wants a lift, in the sun. arm: 1 = the road is at its right hand. sad(t): 1 = nobody stopped. eye(t): where we are */
+export function snowman(spec) {
+  const g = new THREE.Group();
+  g.scale.setScalar(1.2);
+  const { head, thumb, other, arm } = snowFigure(g, spec.arm, false);
+  // what it has lost already
+  const pool = mesh(g, new THREE.CircleGeometry(0.85, 40).rotateX(-Math.PI / 2), mat(0x3c4650, 0.04, 0.2, { transparent: true, opacity: 0.55, depthWrite: false }), 0.1, 0.012, -0.1);
+  pool.castShadow = false;
+  pool.scale.set(1, 1, 0.72);
+  const leather = mat([0x7a4a26, 0x2f5a5e, 0x8a2f2a][spec.wear % 3], 0.55);
+  const brass = mat(0xb8923e, 0.3, 0.9);
+  const bag = new THREE.Group();
+  bag.position.set(-arm * 0.82, 0, -0.12);
+  bag.rotation.y = arm * 0.25;
+  g.add(bag);
+  mesh(bag, new RoundedBoxGeometry(0.62, 0.42, 0.2, 5, 0.04), leather, 0, 0.23, 0);
+  for (const s of [-1, 1]) {
+    mesh(bag, new RoundedBoxGeometry(0.045, 0.43, 0.21, 2, 0.01), mat(0x3a2616, 0.7), s * 0.18, 0.23, 0);
+    mesh(bag, new RoundedBoxGeometry(0.05, 0.04, 0.02, 2, 0.006), brass, s * 0.18, 0.34, -0.11);
+  }
+  mesh(bag, new THREE.TorusGeometry(0.075, 0.014, 8, 20, Math.PI), dark(), 0, 0.44, 0);
+  for (const [x, y, c, q] of [[-0.03, 0.25, 0xe8c23a, 0.2], [0.07, 0.15, 0x4a9ac8, -0.3], [-0.25, 0.16, 0xe8e4d8, 0.1]]) mesh(bag, new THREE.BoxGeometry(0.09, 0.07, 0.004), mat(c, 0.8), x, y, -0.102).rotation.z = q;
+  g.userData.act = (t) => {
+    const k = smooth(0, 1, spec.sad(t));
+    const e = spec.eye(t);
+    const to = Math.atan2(-(e.x - spec.x(t)), -(spec.s(t) - e.s)) - spec.swing(t);
+    head.rotation.set(-0.42 * k, Math.max(-1.6, Math.min(1.6, Math.atan2(Math.sin(to), Math.cos(to)))) * (1 - 0.4 * k), 0.03 * Math.sin(t * 1.7));
+    // the thumb goes to and fro, until we are past
+    thumb(V(arm * (0.8 + 0.08 * Math.sin(t * 5)), 1.36 - 0.6 * k, -0.2), -arm * (0.25 + 0.3 * Math.sin(t * 5)) * (1 - k) - arm * 2.6 * k);
+    other(V(-arm * 0.68, 0.78 - 0.08 * k, -0.12), arm * 2.4);
+  };
+  shadowUnder(g, 1.1, 0.5, -0.6);
+  return g;
+}
+
+/** A rowing boat on small wheels. One rows with the back to the front, so the rower looks at us. turns(t): how far the oars have come. glance(t): 1 = over the shoulder, to see the way. hail(t): 1 = a nod for us */
+export function rowboat(spec) {
+  const g = new THREE.Group();
+  const [outside, stripe] = [[0x2f6a86, 0xf0ece0], [0xe9e4d4, 0xa8322a], [0x3f6b4a, 0xe8d9a8]][spec.wear % 3];
+  const wood = mat(0x9a6a3c, 0.6);
+  // the hull: pointed in front, a flat board behind
+  const wide = (z) => 0.62 * Math.sqrt(Math.max(0, 1 - Math.max(0, (-z - 0.1) / 1.75) ** 2)) * (1 - 0.14 * smooth(0.4, 1.5, z));
+  const top = (z) => 0.7 + 0.17 * Math.max(0, -z / 1.8) ** 2;
+  mesh(g, cached('rowboat', () => solid((p) => {
+    const [y, z] = [p[1], p[2]];
+    const low = 0.24 + 0.3 * Math.max(0, (-z - 0.7) / 1.1) ** 2;
+    const u = Math.max(0, Math.min(1, (y - low) / 0.46));
+    const half = wide(z) * (0.62 + 0.38 * Math.sqrt(u));
+    const shell = (inside) => smax(smax(Math.abs(p[0]) - half + inside, low + inside - y, 0.12), z - 1.5 + inside, 0.02);
+    const d = smax(smax(shell(0), -shell(0.05), 0.012), y - top(z), 0.012);
+    // the planks lie over each other
+    return d * 0.85 + 0.006 * ((y * 11) % 1);
+  }, [-0.72, 0.16, -1.95], [0.72, 0.95, 1.6], 0.028, { ao: 0.1 })), mat(outside, 0.45, 0, { clearcoat: 0.5, vertexColors: true }));
+  for (const s of [-1, 1]) {
+    const edge = new THREE.CatmullRomCurve3(Array.from({ length: 12 }, (_, i) => -1.82 + i * 0.3).map((z) => V(s * wide(z), top(z), z)));
+    mesh(g, new THREE.TubeGeometry(edge, 40, 0.028, 8), mat(stripe, 0.5));
+    for (const z of [-0.85, 0.95]) wheel(g, 0.17, 0.09, s * 0.5, 0.17, z);
+    mesh(g, new RoundedBoxGeometry(0.1, 0.06, 0.03, 2, 0.012), glow(0xff1c08, 1.2), s * 0.38, 0.38, 1.53).name = 'brake';
+    link(g, 0.012, 0.012, chrome())(V(s * 0.6, 0.68, 0), V(s * 0.62, 0.8, 0));
+  }
+  for (const z of [-0.85, 0.95]) link(g, 0.02, 0.02, dark())(V(-0.5, 0.17, z), V(0.5, 0.17, z));
+  for (const z of [-0.95, -0.1, 1.1]) mesh(g, new RoundedBoxGeometry(2 * wide(z) - 0.06, 0.045, 0.24, 2, 0.015), wood, 0, 0.55, z);
+  // rudder, a lifebuoy and a small flag at the back
+  mesh(g, new RoundedBoxGeometry(0.035, 0.46, 0.2, 2, 0.012), wood, 0, 0.47, 1.62);
+  mesh(g, new THREE.TorusGeometry(0.17, 0.05, 12, 30), mat(0xf0ece2, 0.6), 0.33, 0.66, 1.4);
+  for (let i = 0; i < 4; i++) mesh(g, new THREE.TorusGeometry(0.17, 0.053, 12, 8, 0.5), mat(0xc8322a, 0.6), 0.33, 0.66, 1.4).rotation.z = i * (Math.PI / 2) + 0.5;
+  link(g, 0.01, 0.01, wood)(V(-0.42, 0.66, 1.48), V(-0.42, 1.32, 1.52));
+  const flag = [0, 1, 2].map(() => mesh(g, new THREE.BoxGeometry(0.012, 0.17, 0.12), mat(0xe0a024, 0.9)));
+  // --- the rower, in a group that is turned round: here -z is the way he looks, to us
+  const r = new THREE.Group();
+  r.rotation.y = Math.PI;
+  g.add(r);
+  const [knit, vest, skin, trousers] = [mat(0x24344e, 0.95), mat(0xe8661c, 0.8), mat(0x9a6a4a, 0.75), mat(0x4a4438, 0.95)];
+  const [belly, chest, shoulders] = [link(r, 0.165, 0.18, vest), link(r, 0.18, 0.165, vest), link(r, 0.08, 0.08, knit)];
+  const upper = [-1, 1].map(() => link(r, 0.066, 0.056, knit));
+  const lower = [-1, 1].map(() => link(r, 0.055, 0.044, knit));
+  const hands = [-1, 1].map(() => mesh(r, new THREE.SphereGeometry(0.05, 14, 12), skin));
+  for (const s of [-1, 1]) {
+    const [hip, foot] = [V(s * 0.1, 0.63, 0.06), V(s * 0.14, 0.38, -0.66)];
+    const knee = joint(hip, foot, 0.42, 0.42, V(0, 1, -0.2));
+    link(r, 0.085, 0.065, trousers)(hip, knee);
+    link(r, 0.062, 0.05, trousers)(knee, foot);
+    mesh(r, new RoundedBoxGeometry(0.1, 0.22, 0.09, 4, 0.035), mat(0xd8b02a, 0.4), foot.x, 0.44, -0.7);
+  }
+  const head = face(r, skin, 0xe2ddd0);
+  // a white beard and a captain's cap
+  mesh(head, new THREE.SphereGeometry(0.1, 18, 14), mat(0xe2ddd0, 0.98), 0, 0.085, -0.045).scale.set(0.95, 0.85, 0.8);
+  mesh(head, new THREE.CylinderGeometry(0.15, 0.118, 0.07, 28), mat(0xf2efe6, 0.8), 0, 0.29, 0).rotation.x = 0.12;
+  mesh(head, new THREE.CylinderGeometry(0.119, 0.117, 0.045, 28), mat(0x16202e, 0.7), 0, 0.24, 0);
+  mesh(head, new THREE.CylinderGeometry(0.105, 0.105, 0.012, 24), mat(0x101418, 0.2), 0, 0.222, -0.055);
+  const oars = [-1, 1].map(() => {
+    const o = new THREE.Group();
+    g.add(o);
+    mesh(o, new THREE.CylinderGeometry(0.032, 0.036, 1.75, 12).rotateX(Math.PI / 2), wood, 0, 0, 0.36);
+    mesh(o, new RoundedBoxGeometry(0.21, 0.035, 0.48, 3, 0.012), mat(stripe, 0.6), 0, 0, 1.32);
+    return o;
+  });
+  g.userData.act = (t) => {
+    const p = spec.turns(t);
+    const pull = 0.5 - 0.5 * Math.cos(p); // 0 = the arms are long, 1 = the oars are at the chest
+    const up = Math.max(0, -Math.sin(p)) ** 0.7; // on the way back the blades are in the air
+    const lean = 0.42 - 0.8 * pull;
+    const hips = V(0, 0.68, 0.06);
+    const breast = hips.clone().add(V(0, 0.46 * Math.cos(lean), -0.46 * Math.sin(lean)));
+    const middle = hips.clone().lerp(breast, 0.45);
+    belly(hips, middle);
+    chest(middle, breast);
+    shoulders(breast.clone().add(V(-0.15, 0.03, 0)), breast.clone().add(V(0.15, 0.03, 0)));
+    head.position.copy(breast).add(V(0, 0.1, -0.02));
+    const [look, nod] = [smooth(0, 1, spec.glance(t)), spec.hail(t)];
+    head.rotation.set(0.25 * nod * Math.sin(t * 9) - 0.12 * lean, 2.1 * look, 0);
+    const sweep = -0.62 + 1.24 * pull; // the blade goes from the front to the back
+    [-1, 1].forEach((s, i) => {
+      const pin = V(s * 0.62, 0.8, 0);
+      const flat = Math.cos(0.52 - 0.34 * up);
+      const out = V(s * Math.cos(sweep) * flat, -Math.sin(0.52 - 0.34 * up), Math.sin(sweep) * flat);
+      oars[i].position.copy(pin);
+      oars[i].quaternion.setFromUnitVectors(V(0, 0, 1), out);
+      const grip = pin.clone().addScaledVector(out, -0.48);
+      const hand = V(-grip.x, grip.y, -grip.z); // the group of the rower is turned round
+      const j = 1 - i;
+      const shoulder = breast.clone().add(V(-s * 0.17, 0.02, 0));
+      const elbow = joint(shoulder, hand, 0.3, 0.29, V(-s * 0.7, -0.7, 0.4));
+      upper[j](shoulder, elbow);
+      lower[j](elbow, hand);
+      hands[j].position.copy(hand);
+    });
+    // every stroke gives a small jerk
+    r.position.z = 0.02 * Math.sin(p);
+    g.rotation.x += 0.012 * Math.sin(p);
+    flag.forEach((f, i) => {
+      f.position.set(-0.42 + 0.02 * i * Math.sin(t * 19 - i), 1.22, 1.58 + i * 0.115);
+      f.rotation.y = 0.35 * Math.sin(t * 19 - i * 1.3);
+    });
+  };
+  shadowUnder(g, 1.2, 1.5, -1.7);
+  return g;
+}
+
+/** A small truck with a grand piano, and somebody in a tailcoat who plays it. The sheets of music fly away. nod(t): 1 = a nod to us, who are to the right */
+export function pianotruck(spec) {
+  const g = new THREE.Group();
+  const drive = smallTruck(g, spec.wear, [0x8a2f2a, 0x3a5a78, 0xc9b88a], 1);
+  const lack = mat(0x0b0b0c, 0.08, 0, { clearcoat: 1, side: THREE.DoubleSide });
+  const brass = mat(0xb8923e, 0.3, 0.9);
+  const bed = 0.8;
+  const piano = new THREE.Group();
+  piano.position.set(0, bed, 2.28);
+  g.add(piano);
+  const outline = (k = 1) => {
+    const q = new THREE.Shape();
+    q.moveTo(-0.7 * k, 0);
+    q.lineTo(0.7 * k, 0);
+    q.lineTo(0.7 * k, 0.42);
+    q.bezierCurveTo(0.7 * k, 0.95, 0.12, 0.8, 0.06, 1.25);
+    q.bezierCurveTo(0.03, 1.56 * k, -0.62 * k, 1.6 * k, -0.7 * k, 1.25);
+    q.closePath();
+    return q;
+  };
+  const plank = (k, high) => new THREE.ExtrudeGeometry(outline(k), { depth: high, bevelEnabled: false, curveSegments: 24 }).rotateX(-Math.PI / 2);
+  mesh(piano, plank(1, 0.27), lack, 0, 0.6, 0);
+  mesh(piano, plank(0.93, 0.004), brass, 0, 0.872, -0.03);
+  const lid = new THREE.Group();
+  lid.position.set(-0.7, 0.885, 0);
+  lid.rotation.z = 0.68;
+  piano.add(lid);
+  mesh(lid, plank(1, 0.02), lack, 0.7, 0, 0);
+  link(piano, 0.011, 0.011, lack)(V(0.62, 0.86, -0.4), V(0.32, 0.885 + 0.82, -0.4));
+  for (const [x, z] of [[-0.58, -0.12], [0.58, -0.12], [-0.33, -1.25]]) {
+    link(piano, 0.03, 0.05, lack)(V(x, 0.07, z), V(x, 0.6, z));
+    mesh(piano, new THREE.CylinderGeometry(0.04, 0.04, 0.03, 16).rotateZ(Math.PI / 2), brass, x, 0.04, z);
+  }
+  link(piano, 0.014, 0.014, lack)(V(0, 0.6, -0.2), V(0, 0.1, -0.12));
+  for (const x of [-0.05, 0.05]) mesh(piano, new RoundedBoxGeometry(0.03, 0.012, 0.12, 2, 0.004), brass, x, 0.09, -0.06);
+  // the keys
+  mesh(piano, new RoundedBoxGeometry(1.4, 0.07, 0.24, 3, 0.015), lack, 0, 0.635, 0.1);
+  for (const s of [-1, 1]) mesh(piano, new RoundedBoxGeometry(0.075, 0.17, 0.24, 3, 0.02), lack, s * 0.662, 0.72, 0.1);
+  mesh(piano, new THREE.BoxGeometry(1.24, 0.02, 0.16), mat(0xf4f0e4, 0.3), 0, 0.68, 0.115);
+  const sharps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.013, 0.018, 0.095), mat(0x0c0c0c, 0.4), 36);
+  const o = new THREE.Object3D();
+  for (let i = 0; i < 36; i++) {
+    o.position.set(-0.6 + 0.0239 * [0, 1, 3, 4, 5].map((q) => q + 7 * Math.floor(i / 5))[i % 5] + 0.012, 0.698, 0.08);
+    o.updateMatrix();
+    sharps.setMatrixAt(i, o.matrix);
+  }
+  piano.add(sharps);
+  const paper = new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide, map: canvas(256, 340, (c) => {
+    c.fillStyle = '#f4f0e2';
+    c.fillRect(0, 0, 256, 340);
+    c.fillStyle = '#2b2925';
+    for (let y = 0; y < 6; y++) {
+      for (let i = 0; i < 5; i++) c.fillRect(20, 30 + y * 50 + i * 6, 216, 1.5);
+      for (let i = 0; i < 9; i++) {
+        const h = 28 + y * 50 + ((i * 7 + y * 5) % 6) * 4;
+        c.beginPath();
+        c.ellipse(34 + i * 23, h, 5, 3.6, -0.3, 0, 7);
+        c.fill();
+        c.fillRect(38 + i * 23, h - 20, 1.5, 20);
+      }
+    }
+  }) });
+  mesh(piano, new RoundedBoxGeometry(0.66, 0.24, 0.015, 2, 0.006), lack, 0, 1, -0.13).rotation.x = -0.25;
+  const pages = [-1, 1].map((s) => mesh(piano, new THREE.PlaneGeometry(0.22, 0.3), paper, s * 0.115, 1.03, -0.115));
+  // --- the bench and the one who plays
+  mesh(piano, new RoundedBoxGeometry(0.62, 0.09, 0.32, 4, 0.03), mat(0x5a1c1c, 0.6), 0, 0.45, 0.6);
+  for (const x of [-0.26, 0.26]) for (const z of [0.48, 0.72]) link(piano, 0.018, 0.022, lack)(V(x, 0, z), V(x, 0.42, z));
+  const [coat, white, skin] = [mat(0x15161a, 0.85), mat(0xf4f1e8, 0.8), mat(0x9a6a4a, 0.75)];
+  for (const s of [-1, 1]) {
+    const [hip, foot] = [V(s * 0.1, 0.57, 0.58), V(s * 0.09, 0.1, 0.06)];
+    const knee = joint(hip, foot, 0.43, 0.42, V(0, 1, -0.6));
+    link(piano, 0.085, 0.062, coat)(hip, knee);
+    link(piano, 0.058, 0.045, coat)(knee, foot);
+    mesh(piano, new RoundedBoxGeometry(0.085, 0.07, 0.24, 4, 0.03), lack, foot.x, 0.05, 0);
+  }
+  const body = new THREE.Group();
+  body.position.set(0, 0.55, 0.6);
+  piano.add(body);
+  link(body, 0.15, 0.17, coat)(V(0, 0.04, 0), V(0, 0.5, -0.03));
+  link(body, 0.078, 0.078, coat)(V(-0.15, 0.54, -0.03), V(0.15, 0.54, -0.03));
+  mesh(body, new THREE.SphereGeometry(0.12, 18, 14), white, 0, 0.42, -0.1).scale.set(0.75, 1.3, 0.8);
+  for (const s of [-1, 1]) mesh(body, new THREE.ConeGeometry(0.036, 0.075, 12).rotateZ(s * Math.PI / 2), white, s * 0.035, 0.6, -0.125);
+  const head = face(body, skin, 0);
+  head.position.set(0, 0.62, -0.04);
+  // wild white hair, which the wind lifts
+  const hair = new THREE.Group();
+  head.add(hair);
+  const locks = Array.from({ length: 26 }, (_, i) => {
+    const a = Math.PI * (0.02 + (0.96 * (i % 13)) / 12);
+    const from = V(0.1 * Math.cos(a), 0.2 + 0.09 * Math.sin(a) - (i > 12 ? 0.02 : 0), i > 12 ? 0.075 : 0.01);
+    return { from, a, draw: link(hair, 0.034, 0.012, mat(0xe9e6de, 0.98)) };
+  });
+  const tails = [-1, 1].map((s) => [0, 1, 2].map((i) => link(piano, 0.06 - i * 0.008, 0.052 - i * 0.008, coat)));
+  const upper = [-1, 1].map(() => link(piano, 0.062, 0.052, coat));
+  const lower = [-1, 1].map(() => link(piano, 0.052, 0.042, coat));
+  const cuffs = [-1, 1].map(() => mesh(piano, new THREE.SphereGeometry(0.043, 14, 10), white));
+  const hands = [-1, 1].map(() => mesh(piano, new RoundedBoxGeometry(0.085, 0.04, 0.13, 4, 0.018), skin));
+  const sheets = trail(g, spec, new THREE.PlaneGeometry(0.21, 0.29), paper, { rate: 1.6, life: 2.6, rise: 0.25, drag: 0.5, spin: 5, put: (i) => V(0.3 * (dice(i) - 0.5), bed + 1.35, 2.2), grow: () => 1 });
+  g.userData.act = (t) => {
+    drive(t, 0);
+    const beat = t * ((2 * Math.PI) / 1.1); // as in the sound: two beats in 1.1 s
+    const nod = smooth(0, 1, spec.nod(t));
+    body.rotation.set(-0.12 - 0.09 * Math.sin(beat), 0, 0.1 * Math.sin(beat / 2));
+    head.rotation.set(-0.12 * (1 - nod) + 0.3 * nod * Math.sin(t * 8) - 0.1 * Math.sin(beat), -1.45 * nod, 0);
+    locks.forEach(({ from, a, draw }, i) => draw(from, from.clone().add(V(0.09 * Math.cos(a) + 0.015 * Math.sin(t * 17 + i), 0.05 * Math.sin(a) + 0.03 * Math.sin(t * 21 + i * 1.7), 0.12 + 0.03 * dice(i)))));
+    [-1, 1].forEach((s, i) => {
+      const shoulder = V(s * 0.17, 0.53, -0.03).applyEuler(body.rotation).add(body.position);
+      // the hands run over the keys and come down hard
+      const x = s * 0.27 + 0.16 * Math.sin(beat / 2 + i * 1.9) + 0.05 * Math.sin(beat * 2 + i);
+      const lift = Math.max(0, Math.sin(beat * 2 + i * Math.PI)) ** 2;
+      const hand = V(x, 0.725 + 0.1 * lift, 0.14);
+      const wrist = hand.clone().add(V(0, 0.015, 0.09));
+      const elbow = joint(shoulder, wrist, 0.3, 0.28, V(s * 0.7, -0.7, 0.4));
+      upper[i](shoulder, elbow);
+      lower[i](elbow, wrist);
+      cuffs[i].position.copy(wrist);
+      hands[i].position.copy(hand);
+      hands[i].rotation.x = 0.35 * lift - 0.1;
+      let from = V(s * 0.09, 0.56, 0.72);
+      tails[i].forEach((part, n) => {
+        const to = from.clone().add(V(0.02 * Math.sin(t * 13 + n + i), 0.02 + 0.05 * Math.sin(t * 15 - n * 1.3 + i * 2), 0.16));
+        part(from, to);
+        from = to;
+      });
+      pages[i].rotation.set(-0.25, -s * (0.12 + 0.1 * Math.abs(Math.sin(t * 16 + i))), 0);
+    });
+    sheets(t);
+  };
+  shadowUnder(g, 1.7, 3.1, -2.2);
   return g;
 }

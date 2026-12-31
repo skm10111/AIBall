@@ -12,7 +12,7 @@ import { drawSheet } from './sheet.mjs';
 const VIDEOS = 150;
 const option = (n) => (process.argv.includes(`--${n}`) ? process.argv[process.argv.indexOf(`--${n}`) + 1] : undefined);
 const has = (n) => process.argv.includes(n);
-const ROAD_USERS = ['car', 'van', 'truck', 'racer', 'superbike', 'biker', 'cyclist', 'cowcar', 'sofa', 'bathtub', 'haytrike', 'goattruck', 'jogger', 'tractor'];
+const ROAD_USERS = ['car', 'van', 'truck', 'racer', 'superbike', 'biker', 'cyclist', 'cowcar', 'sofa', 'bathtub', 'haytrike', 'goattruck', 'jogger', 'rowboat', 'pianotruck', 'tractor'];
 const middle = (l) => [...l].sort((a, b) => a - b)[Math.floor(l.length / 2)];
 /** Every name that is not an incident of its own: ordinary moments and false alarms. */
 const names = Object.keys(EVENTS).filter((e) => !INCIDENTS[e]);

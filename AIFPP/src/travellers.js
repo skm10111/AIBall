@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { V, glow, mat, mesh, rr, smooth } from './kit.js';
+import { backPatch, thrownPapers } from './intro-models.js';
 import { chrome, dark, glass, shadowUnder, wheel } from './traffic.js';
 
 /** A round bar from a to b with round ends. */
@@ -71,6 +72,8 @@ export function biker(spec) {
   arm(-1, left, [-0.2, 1.36, 0.17]);
   const up = new THREE.Quaternion().setFromUnitVectors(V(-0.14, -0.29, -0.52).normalize(), V(-0.72, 0.68, -0.15).normalize());
   const swing = new THREE.Quaternion();
+  if (spec.patch) backPatch(g);
+  const papers = spec.papers && thrownPapers(g, spec);
   g.userData.act = (t) => {
     const [a, b] = spec.greet ?? [1e9, 1e9 + 1];
     const k = smooth(a, a + 0.45, t) * (1 - smooth(b - 0.4, b, t));
@@ -78,6 +81,7 @@ export function biker(spec) {
     left.quaternion.premultiply(swing.setFromAxisAngle(V(0, 0, 1), 0.22 * k * Math.sin((t - a) * 8)));
     head.rotation.y = -(spec.look ?? 0) * 0.95 * smooth(a - 0.35, a + 0.1, t) * (1 - smooth(b - 0.1, b + 0.4, t));
     head.rotation.x = 0.2 * k * Math.max(0, Math.sin((t - a) * 5));
+    papers?.(t);
   };
   shadowUnder(g, 0.65, 1, -1);
   return g;

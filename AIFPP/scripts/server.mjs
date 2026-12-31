@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENDINGS, EVENTS, PAIRS, PLACES, TIMES, WEATHERS } from '../src/places.js';
+import { ENDINGS, EVENTS, INTROS, PAIRS, PLACES, TIMES, WEATHERS, introsFor } from '../src/places.js';
 import { POWER, checkComputer, ffmpeg } from './computer.mjs';
 import { readHistory, removeFromHistory, videoFile } from './history.mjs';
+import { KINDS, readOrder } from './order.mjs';
 import { musicFolder, songs } from './sound.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,6 +35,8 @@ function start(choice) {
     if (code && !mine.error) mine.error = text.match(/Error: (.*)/)?.[1] ?? 'The video could not be made.';
   });
 }
+/** Where each intro fits: "place|time|weather". */
+const introSpots = Object.fromEntries(Object.keys(INTROS).map((k) => [k, Object.entries(PLACES).flatMap(([place, p]) => p.times.flatMap((time) => p.weathers.filter((weather) => p.roads.some((road) => introsFor({ place, road, time, weather }).includes(k))).map((weather) => [place, time, weather].join('|'))))]));
 const names = (list) => Object.fromEntries(Object.entries(list).map(([k, v]) => [k, v.name ?? v]));
 const json = (res, body, code = 200) => res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
 const body = async (req, max) => {
@@ -74,7 +77,7 @@ const server = http.createServer(async (req, res) => {
           if (!readHistory().some((h) => h.id === wish.again)) return json(res, { error: 'This video is not in the list any more.' }, 404);
           choice.again = wish.again;
         }
-        for (const [k, list] of [['ending', Object.keys(ENDINGS)], ['place', Object.keys(PLACES)], ['time', Object.keys(TIMES)], ['weather', Object.keys(WEATHERS)], ['song', ['none', ...songs()]], ['power', Object.keys(POWER)], ['title', ['yes', 'no']]]) {
+        for (const [k, list] of [['ending', Object.keys(ENDINGS)], ['place', Object.keys(PLACES)], ['time', Object.keys(TIMES)], ['weather', Object.keys(WEATHERS)], ['song', ['none', ...songs()]], ['power', Object.keys(POWER)], ['title', ['yes', 'no']], ['intro', [...Object.keys(INTROS), 'none']], ['menu', ['yes', 'no']]]) {
           if (!wish[k]) continue;
           if (!list.includes(wish[k])) return json(res, { error: `Unknown ${k}.` }, 400);
           choice[k] = wish[k];
@@ -112,7 +115,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/') return send(req, res, path.join(root, 'public/index.html'), 'text/html; charset=utf-8');
     if (url.pathname === '/api/state') {
       const history = readHistory().map((h) => ({ ...h, there: fs.existsSync(path.join(root, 'output', h.file)) }));
+      const order = readOrder();
       return json(res, {
+        order: { on: order.on !== false, next: order.next }, kinds: names(KINDS), intros: names(INTROS), introSpots,
         job, history, computer: checkComputer(), powers: names(POWER), songs: songs(), pairs: PAIRS,
         endings: names(ENDINGS), choices: Object.fromEntries(Object.entries(ENDINGS).filter(([, v]) => !v.retired).map(([k, v]) => [k, { times: v.times, weathers: v.weathers }])), places: names(PLACES), events: names(EVENTS), times: TIMES, weathers: WEATHERS,
         fits: Object.fromEntries(Object.entries(PLACES).map(([k, p]) => [k, { times: p.times, weathers: p.weathers }])),
