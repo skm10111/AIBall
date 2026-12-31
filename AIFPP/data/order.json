@@ -4,14 +4,6 @@
   "next": [
     {
       "kind": "test",
-      "intro": "truck-tv",
-      "ending": "whiteout",
-      "place": "snow-mountain",
-      "time": "day",
-      "weather": "wind"
-    },
-    {
-      "kind": "test",
       "intro": "leaflets",
       "ending": "fallen-tree",
       "place": "countryside",

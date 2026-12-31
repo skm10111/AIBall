@@ -112,5 +112,34 @@
     ],
     "song": "11-go-to-the-picnic.mp3",
     "title": true
+  },
+  {
+    "id": "ride-2026-12-31-10-35-52",
+    "date": "2026-12-31T10:49:20.581Z",
+    "file": "ride-2026-12-31-10-35-52.mp4",
+    "seconds": 54,
+    "twist": "crash",
+    "outcome": "crash",
+    "seed": 682909387,
+    "ending": "whiteout",
+    "place": "snow-mountain",
+    "road": "two",
+    "time": "day",
+    "weather": "wind",
+    "start": "riding",
+    "tail": 2.5,
+    "intro": "truck-tv",
+    "events": [
+      "big-truck",
+      "overtake"
+    ],
+    "pauses": [
+      5.9,
+      6.4,
+      11.5
+    ],
+    "hit": 52,
+    "song": "09-another-day-in-the-country-side.mp3",
+    "title": false
   }
 ]
