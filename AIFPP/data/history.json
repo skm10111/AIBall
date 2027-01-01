@@ -141,5 +141,92 @@
     "hit": 52,
     "song": "09-another-day-in-the-country-side.mp3",
     "title": false
+  },
+  {
+    "id": "ride-2027-01-01-08-30-42",
+    "date": "2027-01-01T08:43:55.878Z",
+    "file": "ride-2027-01-01-08-30-42.mp4",
+    "seconds": 56,
+    "twist": "crash",
+    "outcome": "crash",
+    "seed": 1991597094,
+    "ending": "fallen-tree",
+    "place": "countryside",
+    "road": "two",
+    "time": "sunset",
+    "weather": "wind",
+    "start": "riding",
+    "tail": 2.5,
+    "intro": "leaflets",
+    "events": [
+      "overbridge",
+      "tunnel"
+    ],
+    "pauses": [
+      6.8,
+      10.2,
+      6.8
+    ],
+    "hit": 53,
+    "song": "14-the-urge-of-moving.mp3",
+    "title": false
+  },
+  {
+    "id": "ride-2027-01-01-09-18-45",
+    "date": "2027-01-01T09:28:46.728Z",
+    "file": "ride-2027-01-01-09-18-45.mp4",
+    "seconds": 54,
+    "twist": "sudden",
+    "outcome": "crash",
+    "seed": 78451660,
+    "ending": "side-road",
+    "place": "desert",
+    "road": "two",
+    "time": "day",
+    "weather": "clear",
+    "start": "riding",
+    "tail": 2.5,
+    "intro": "hungry-goat",
+    "events": [
+      "overtaken",
+      "speed-check"
+    ],
+    "pauses": [
+      5.5,
+      11.1,
+      5.7
+    ],
+    "hit": 52,
+    "song": "12-sweet-sun.mp3",
+    "title": false
+  },
+  {
+    "id": "ride-2027-01-01-09-53-27",
+    "date": "2027-01-01T10:05:33.506Z",
+    "file": "ride-2027-01-01-09-53-27.mp4",
+    "seconds": 55,
+    "twist": "crash",
+    "outcome": "crash",
+    "seed": 1805920893,
+    "ending": "logs",
+    "place": "alps",
+    "road": "two",
+    "time": "day",
+    "weather": "clear",
+    "start": "riding",
+    "tail": 3.5,
+    "intro": "billboard",
+    "events": [
+      "view",
+      "racers"
+    ],
+    "pauses": [
+      5.8,
+      10.5,
+      6.5
+    ],
+    "hit": 52,
+    "song": "06-car-chasing-pew-pew.mp3",
+    "title": false
   }
 ]

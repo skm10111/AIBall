@@ -3,30 +3,6 @@
   "made": "2026-12-31",
   "next": [
     {
-      "kind": "test",
-      "intro": "leaflets",
-      "ending": "fallen-tree",
-      "place": "countryside",
-      "time": "sunset",
-      "weather": "wind"
-    },
-    {
-      "kind": "test",
-      "intro": "hungry-goat",
-      "ending": "side-road",
-      "place": "desert",
-      "time": "day",
-      "weather": "clear"
-    },
-    {
-      "kind": "test",
-      "intro": "billboard",
-      "ending": "logs",
-      "place": "alps",
-      "time": "day",
-      "weather": "clear"
-    },
-    {
       "kind": "funny",
       "intro": "scarecrow",
       "ending": "truck-side",

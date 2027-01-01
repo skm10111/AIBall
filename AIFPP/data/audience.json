@@ -84,6 +84,35 @@
           }
         }
       ]
+    },
+    {
+      "id": "ride-2026-12-31-10-35-52",
+      "opening": "intro: truck-tv",
+      "seconds": 54,
+      "place": "snow-mountain",
+      "time": "day",
+      "weather": "wind",
+      "ending": "whiteout",
+      "events": [
+        "big-truck",
+        "overtake"
+      ],
+      "song": "09-another-day-in-the-country-side.mp3",
+      "numbers": [
+        {
+          "noted": "2027-01-01",
+          "youtube": {
+            "views": 1162,
+            "stayed": 32,
+            "likes": 10
+          },
+          "instagram": {
+            "views": 118,
+            "skipped": 71,
+            "shared": null
+          }
+        }
+      ]
     }
   ]
 }
